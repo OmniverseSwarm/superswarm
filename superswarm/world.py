@@ -1,6 +1,6 @@
 from .agent_graph import AgentGraph
 from .context import Message
-from.agent import Agent
+from .agent import Agent
 
 from openai import OpenAI
 from dotenv import load_dotenv
@@ -14,11 +14,11 @@ MODEL_NAME = os.getenv("MODEL_NAME")
 
 class Document:
     def __init__(self, content):
-        self.content = content # markdown content
+        self.content = content  # markdown content
         self.id = id(self)
 
-world1 = Document(
-    content="""
+
+world1 = Document(content="""
 
 # World Context: The Shrouded Expanse of Aethelgard
 
@@ -37,12 +37,11 @@ An ancient seal guarding the subterranean Abyss of Kora-Thul is weakening. Ley l
 *   **Sector Alpha (The Sky-Ports):** Focus on resource tracking, economic fluctuations, and diplomatic negotiations.
 *   **Sector Beta (The Mist-Lowlands):** Focus on hazard mitigation, ley-line monitoring, and artifact recovery.
 *   **Sector Gamma (The Deep-Forests):** Focus on territorial defense, wildlife containment, and gathering herbal components.
-"""
-)
+""")
 
 
 class World:
-    
+
     def __init__(self):
         """
         Every iteration of the simulation, each agent will send a message to another agent, given context about the world.
@@ -54,23 +53,24 @@ class World:
         self.documents: list[Document] = [world1]
         self.think()
 
-
     def get_agent_by_id(self, agent_id):
         for agent in self.agents.graph.keys():
             if agent.uuid == agent_id:
                 return agent
         return None
 
-
     def generate_contexts(self):
         for agent_id in self.agents.graph.keys():
             agent = self.get_agent_by_id(agent_id)
-            #generate dummy messages
-            agent.context_window.context = "Hello, I am agent {}. I am here to help you with your tasks.".format(agent_id)
+            # generate dummy messages
+            agent.context_window.context = (
+                "Hello, I am agent {}. I am here to help you with your tasks.".format(
+                    agent_id
+                )
+            )
 
             # TODO: LLM call
             pass
-
 
     def think(self):
         """
@@ -90,7 +90,13 @@ class World:
                 if message:
                     # TODO: LLM call to determine what to do with the message
                     # For now, we will just send the message to the connected agent
-                    agent.send_message(Message(sender=agent, content=message.content, receiver=connected_agent))
+                    agent.send_message(
+                        Message(
+                            sender=agent,
+                            content=message.content,
+                            receiver=connected_agent,
+                        )
+                    )
 
     def tick(self):
         for _ in range(self.iterations):
