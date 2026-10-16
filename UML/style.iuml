@@ -1,0 +1,6 @@
+skinparam shadowing false
+skinparam roundcorner 6
+skinparam ArrowColor #444444
+skinparam NoteBackgroundColor #FFFBE6
+skinparam NoteBorderColor #C9B458
+skinparam packageStyle rectangle

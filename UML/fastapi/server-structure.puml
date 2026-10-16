@@ -1,0 +1,32 @@
+@startuml
+!include ../style.iuml
+title FastAPI interaction — proposed production design
+top to bottom direction
+actor "API client" as Client
+package "FastAPI server" {
+  component "HTTP routes\nPOST /worlds\nGET /worlds/{world_id}\nPOST /worlds/{world_id}/ticks\nPOST /worlds/{world_id}/agents/{agent_id}/tool-calls" as API
+  component "WorldService\nWorld lookup and per-world serialization" as Service
+  component "Swarm runtime\nAgent decisions during tick" as Runtime
+  component "ToolDispatcher\nName lookup and argument validation" as Dispatcher
+  component "Tools\nsend_message / read_context / finish" as Tools
+  component "World\nAgents, graph, messages, results" as World
+}
+Client --> API : HTTP / JSON
+API --> Service : validated request and authorized context
+Service --> Runtime : advance tick
+Service --> Dispatcher : external tool call
+Runtime --> Dispatcher : agent tool call
+Dispatcher --> Tools : execute with World and agent ID
+Tools --> World : domain operations
+Service --> World : create / lookup / snapshot
+Runtime --> World : commit tick
+note bottom of API
+  Pydantic request validation.
+  Authenticate and authorize before service calls.
+  Map errors to HTTP responses.
+end note
+note bottom of Service
+  Initial storage: in-process world map.
+  Serialize operations for each World.
+end note
+@enduml

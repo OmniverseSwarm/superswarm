@@ -1,0 +1,46 @@
+@startuml
+!include ../style.iuml
+title Tool interface sequence — send_message example
+hide footbox
+actor "Agent decision" as Agent
+participant "Swarm runtime" as Runtime
+participant ToolDispatcher as Dispatcher
+participant "SendMessageTool\nimplements Tool" as Tool
+participant World
+
+note over Runtime, World
+  WorldService supplies the World and serializes operations per World.
+  Example: agent alpha sends a message to agent beta.
+end note
+Agent -> Runtime : call: ToolCall\n(name="send_message", arguments={target: "beta", content: "Hello"})
+Runtime -> Dispatcher : dispatch(call: ToolCall, context: ToolContext, world: World): ToolResult
+note right of Runtime
+  context identifies the World
+  and calling agent alpha.
+end note
+Dispatcher -> Dispatcher : look up tools[call.name]\nvalidate call.arguments against input_schema
+alt unknown tool or invalid arguments
+  Dispatcher --> Runtime : ToolResult(ok=false, data={}, error=reason)
+else valid tool call
+  Dispatcher -> Tool : execute(world: World, agent_id: str, arguments: dict[str, Any]): ToolResult
+  Tool -> Tool : construct Action(kind="send", target="beta", content="Hello")
+  Tool -> World : stage_action(agent_id: str, action: Action): None
+  World -> World : validate(agent: Agent, action: Action): None
+  alt domain validation fails
+    World --> Tool : validation error
+    Tool --> Dispatcher : ToolResult(ok=false, data={}, error=reason)
+  else action accepted
+    World -> World : stage action for tick commit
+    World --> Tool : None
+    Tool --> Dispatcher : ToolResult(ok=true, data={status: "staged"}, error=None)
+  end
+  Dispatcher --> Runtime : result: ToolResult
+end
+Runtime --> Agent : result: ToolResult
+
+note over Runtime, World
+  At the tick boundary, World commits staged actions.
+  Messages are available to recipients on the next tick.
+  read_context instead returns a snapshot; finish stages a finish action.
+end note
+@enduml

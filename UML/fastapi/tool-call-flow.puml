@@ -1,0 +1,33 @@
+@startuml
+!include ../style.iuml
+title HTTP tool call — proposed production flow
+actor Client
+participant "FastAPI route" as API
+participant WorldService as Service
+participant ToolDispatcher as Dispatcher
+participant SendMessageTool as Tool
+participant World
+Client -> API : POST /worlds/{world_id}/agents/{agent_id}/tool-calls\n(name=send_message, arguments={target, content})
+API -> API : validate body; authenticate and authorize
+API -> Service : call_tool(world_id, agent_id, call)
+Service -> Service : find World and agent; serialize per World
+Service -> Dispatcher : dispatch(call, context, world)
+Dispatcher -> Dispatcher : resolve tool; validate arguments
+Dispatcher -> Tool : execute(world, agent_id, arguments)
+Tool -> World : stage_action(agent_id, send action)
+World -> World : validate action and allowed recipient
+World --> Tool : action staged
+Tool --> Dispatcher : ToolResult(ok=true, data={status: staged})
+Dispatcher --> Service : result
+Service --> API : result
+API --> Client : 200 + ToolResult
+note over API, World
+  On failure, stop processing and return an error:
+  401/403: access denied; 404: world or agent missing;
+  422: invalid request or tool call; 409: domain conflict.
+end note
+note over Service, World
+  A later POST /worlds/{world_id}/ticks commits staged
+  actions and delivers messages for the next tick.
+end note
+@enduml
