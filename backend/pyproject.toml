@@ -1,0 +1,26 @@
+[project]
+name = "superswarm"
+version = "0.1.0"
+description = "Tick-based multi-agent swarm simulation with an MCP server"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.141.1",
+    "fastmcp>=4.1.3",
+    "openai>=3.19.2",
+    "pypdf>=6.21.2",
+    "python-dotenv>=1.2.4",
+    "python-multipart>=0.0.32",
+    "uvicorn>=0.54.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=9.1.1",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+python_files = ["*_test.py"]

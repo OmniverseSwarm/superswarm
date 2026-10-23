@@ -1,0 +1,16 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-source-sans);
+}
+
+:root {
+  color-scheme: light;
+}
+
+body {
+  background: #ffffff;
+  color: #1f1f1f;
+  font-family: var(--font-source-sans), sans-serif;
+  line-height: 1.2;
+}
