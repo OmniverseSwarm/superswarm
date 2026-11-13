@@ -8,6 +8,9 @@ Next.js app built from the Penpot design:
 
 `/api/*` is proxied to the backend (`BACKEND_URL`, default `http://127.0.0.1:8000`).
 
+The easiest way to run both servers is `./scripts/run.sh` from the repository root (see the
+[root README](../README.md)). To run them separately:
+
 ```sh
 cd ../backend && uv run uvicorn superswarm.api:app --port 8000   # in one terminal
 bun install && bun dev                                           # in another
