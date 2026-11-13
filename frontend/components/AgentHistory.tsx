@@ -24,7 +24,7 @@ export default function AgentHistory({
   return (
     <aside
       aria-label={`${agent.id} history`}
-      className="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto bg-white p-6"
+      className="flex flex-col gap-4 bg-white p-6"
     >
       <div className="flex items-center gap-2.5">
         <span className="size-3 rounded-full" style={{ backgroundColor: color }} />

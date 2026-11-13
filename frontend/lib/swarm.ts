@@ -1,15 +1,21 @@
 export type EventKind = "receive" | "send" | "wait" | "finish" | "error";
 
+export type Sentiment = { label: "positive" | "neutral" | "negative"; score: number };
+
 export type SwarmEvent = {
   tick: number;
   agent: string;
   kind: EventKind;
   peer: string | null;
   content: string;
+  /** Scored by bertweet-base-sentiment-analysis on the backend; null when unscored. */
+  sentiment?: Sentiment | null;
 };
 
 /** Designed by the model from the uploaded files: name, label, role and priors, starting context. */
 export type AgentInfo = { id: string; title: string; role: string; context: string };
+
+export type TickSummary = { tick: number; happened: string; situation: string };
 
 export type Run = {
   id: string;
@@ -20,7 +26,10 @@ export type Run = {
   status: "planning" | "running" | "finished" | "failed";
   result: string | null;
   error: string | null;
-  thinking: string | null;
+  /** Agents waiting on the model right now; several at once, since a tick's decisions run in parallel. */
+  thinking: string[];
+  /** The backend's plain-language narration, one entry per finished tick. */
+  summaries?: TickSummary[];
   ticks: number;
   agents: AgentInfo[];
   edges: [string, string][];
@@ -48,6 +57,22 @@ export const tint = (color: string) => `color-mix(in srgb, ${color} 8%, white)`;
 /** Dark shade for text on a tint, e.g. #0077FF → #005FCC. */
 export const shade = (color: string, amount = 80) =>
   `color-mix(in srgb, ${color} ${amount}%, black)`;
+
+export const SENTIMENT_COLORS: Record<Sentiment["label"], string> = {
+  positive: "#16A34A",
+  neutral: "#A1A1AA",
+  negative: "#DC2626",
+};
+
+/** The sentiment of the last message an agent sent or finished with, up to `tick`. */
+export function agentSentiment(events: SwarmEvent[], agent: string, tick: number): Sentiment | null {
+  let latest: Sentiment | null = null;
+  for (const e of events) {
+    if (e.tick > tick) break;
+    if (e.agent === agent && (e.kind === "send" || e.kind === "finish") && e.sentiment) latest = e.sentiment;
+  }
+  return latest;
+}
 
 export const initials = (id: string) => id.slice(0, 2).toUpperCase();
 

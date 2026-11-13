@@ -5,12 +5,15 @@ description = "Tick-based multi-agent swarm simulation with an MCP server"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "emoji>=2.16.0",
     "fastapi>=0.141.1",
     "fastmcp>=4.1.3",
     "openai>=3.19.2",
     "pypdf>=6.21.2",
     "python-dotenv>=1.2.4",
     "python-multipart>=0.0.32",
+    "torch>=2.15.0",
+    "transformers>=5.22.2",
     "uvicorn>=0.54.0",
 ]
 
@@ -24,3 +27,12 @@ dev = [
 pythonpath = ["."]
 testpaths = ["tests"]
 python_files = ["*_test.py"]
+
+# CPU-only torch: the sentiment model is small, and this avoids the CUDA wheels.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }

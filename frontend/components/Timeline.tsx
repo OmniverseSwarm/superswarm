@@ -1,9 +1,26 @@
 "use client";
 
-import { useRef, type KeyboardEvent, type PointerEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+  type WheelEvent,
+} from "react";
 
 import { ErrorMark, FinishFlag } from "@/components/icons";
-import { agentColor, clock, tint, type Run, type SwarmEvent } from "@/lib/swarm";
+import {
+  agentColor,
+  clock,
+  describe,
+  initials,
+  SENTIMENT_COLORS,
+  shade,
+  tint,
+  type Run,
+  type SwarmEvent,
+} from "@/lib/swarm";
 
 // Geometry from the design: the track starts 188px in and stops 52px short of the right edge.
 const TRACK_LEFT = 188;
@@ -11,39 +28,59 @@ const TRACK_RIGHT = 52;
 const LANES_TOP = 68;
 const LANE_HEIGHT = 34;
 const LANE_STEP = 40;
-const at = (frac: number) => `calc(${TRACK_LEFT}px + (100% - ${TRACK_LEFT + TRACK_RIGHT}px) * ${frac})`;
+const PAD = 24; // marks may spill this far past the track before they are clipped
+const CHIP_STEP = 38; // spacing between events an agent has in the same tick
+const MIN_TICK = 56; // narrowest a tick may get, in px
 
-function rulerSteps(total: number) {
-  const major = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => total / s <= 8) ?? 600;
-  const minor = major % 6 === 0 ? major / 6 : major % 5 === 0 && major > 5 ? major / 5 : major > 1 ? 1 : 0;
-  return { major, minor };
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/** Smallest "nice" tick step whose labels are at least 64px apart. */
+function rulerStep(slot: number) {
+  return [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => s * slot >= 64) ?? 600;
 }
 
-function Mark({ event, x, color }: { event: SwarmEvent; x: string; color: string }) {
-  const base = { left: x, position: "absolute" as const };
+function Mood({ event }: { event: SwarmEvent }) {
+  if (!event.sentiment) return null;
+  return (
+    <span
+      className="size-1.5 shrink-0 rounded-full ring-1 ring-white"
+      style={{ backgroundColor: SENTIMENT_COLORS[event.sentiment.label] }}
+    />
+  );
+}
+
+function Chip({ event, color, peerColor }: { event: SwarmEvent; color: string; peerColor: string }) {
+  const base = "flex h-[18px] items-center gap-1 rounded-full px-1.5 text-[10px] leading-none font-semibold";
   switch (event.kind) {
     case "send":
-      return <span className="-ml-px h-[13px] w-0.5" style={{ ...base, top: 3, backgroundColor: color }} />;
+      return (
+        <span className={base} style={{ backgroundColor: color, color: "#FFFFFF" }}>
+          → {initials(event.peer ?? "")}
+          <Mood event={event} />
+        </span>
+      );
     case "receive":
       return (
         <span
-          className="-ml-px h-[13px] w-0.5"
-          style={{ ...base, top: 18, backgroundColor: event.peer === "user" ? "#1F1F1F" : color }}
-        />
+          className={`${base} border bg-white`}
+          style={{ borderColor: peerColor, color: shade(peerColor, 74) }}
+        >
+          ← {event.peer === "user" ? "you" : initials(event.peer ?? "")}
+          <Mood event={event} />
+        </span>
       );
     case "wait":
-      return <span className="-ml-0.5 size-1 rounded-full bg-[#9A9A9A]" style={{ ...base, top: 7 }} />;
+      return <span className="size-2 rounded-full border-2 border-[#9A9A9A] bg-white" />;
     case "finish":
       return (
-        <span className="-ml-px flex items-start" style={{ ...base, top: 1 }}>
-          <span className="h-[18px] w-0.5 bg-[#1F1F1F]" />
-          <FinishFlag />
+        <span className={`${base} bg-[#1F1F1F] text-white`}>
+          <FinishFlag color="#FFFFFF" /> done
         </span>
       );
     case "error":
       return (
-        <span className="-ml-[5px] leading-none" style={{ ...base, top: 2 }}>
-          <ErrorMark />
+        <span className={`${base} border border-[#D92D20] bg-[#FEF3F2] text-[#B42318]`}>
+          <ErrorMark /> error
         </span>
       );
   }
@@ -51,8 +88,8 @@ function Mark({ event, x, color }: { event: SwarmEvent; x: string; color: string
 
 function LegendItem({ children, label }: { children: React.ReactNode; label: string }) {
   return (
-    <span className="flex items-center gap-2">
-      <span className="flex h-3.5 w-2.5 items-center justify-center">{children}</span>
+    <span className="flex items-center gap-1.5">
+      {children}
       {label}
     </span>
   );
@@ -72,42 +109,106 @@ export default function Timeline({
   onSelect: (id: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const pan = useRef<{ x: number; offset: number } | null>(null);
+  const [width, setWidth] = useState(0);
+  const [offset, setOffset] = useState(Infinity); // px scrolled; starts at the newest tick
+  const [panning, setPanning] = useState(false);
+  const [prevTick, setPrevTick] = useState(tick);
+
+  useEffect(() => {
+    const el = ref.current!;
+    const observer = new ResizeObserver(() => setWidth(el.clientWidth));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   const total = Math.max(run.ticks, 1);
-  const { major, minor } = rulerSteps(total);
+  const trackWidth = Math.max(width - TRACK_LEFT - TRACK_RIGHT, 1);
+
+  // Events per agent per tick, in order: what it received, then what it did.
+  const groups = new Map<string, SwarmEvent[]>();
+  for (const e of run.events) {
+    const key = `${e.agent}|${e.tick}`;
+    groups.set(key, [...(groups.get(key) ?? []), e]);
+  }
+  const busiest = Math.max(1, ...[...groups.values()].map((g) => g.length));
+  const slot = Math.max(trackWidth / total, MIN_TICK, busiest * CHIP_STEP + 12);
+  const maxOffset = Math.max(total * slot - trackWidth, 0);
+  const off = clamp(offset, 0, maxOffset);
+  const panTo = (next: number) => setOffset(clamp(next, 0, maxOffset));
+
+  // Keep the playhead in view when it moves (playback, keys, Back/Forward).
+  if (tick !== prevTick) {
+    setPrevTick(tick);
+    const right = tick * slot;
+    const left = right - slot;
+    if (left < off) panTo(left - PAD);
+    else if (right > off + trackWidth) panTo(right - trackWidth + PAD);
+  }
+
+  /** x of a tick boundary, relative to the clipped track viewport. */
+  const x = (t: number) => PAD + t * slot - off;
   const lanesHeight = run.agents.length * LANE_STEP + 4;
   const height = LANES_TOP + run.agents.length * LANE_STEP + 20;
-  const playhead = at(tick / total);
+  const playhead = x(tick);
 
   function seekTo(clientX: number) {
     const rect = ref.current!.getBoundingClientRect();
-    const frac = (clientX - rect.left - TRACK_LEFT) / (rect.width - TRACK_LEFT - TRACK_RIGHT);
-    onSeek(Math.round(Math.min(1, Math.max(0, frac)) * total));
+    const pos = (clientX - rect.left - TRACK_LEFT + off) / slot;
+    // a tick's events sit in the slot before its boundary, so clicking them picks that tick
+    onSeek(clamp(Math.ceil(pos - 0.2), 0, total));
   }
 
   function onPointerDown(e: PointerEvent<HTMLDivElement>) {
-    if ((e.target as HTMLElement).closest("button")) return;
+    if (e.button === 1) {
+      e.preventDefault(); // no autoscroll
+      e.currentTarget.setPointerCapture(e.pointerId);
+      pan.current = { x: e.clientX, offset: off };
+      setPanning(true);
+      return;
+    }
+    if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     seekTo(e.clientX);
   }
 
+  function onPointerMove(e: PointerEvent<HTMLDivElement>) {
+    if (pan.current) panTo(pan.current.offset - (e.clientX - pan.current.x));
+    else if (e.currentTarget.hasPointerCapture(e.pointerId)) seekTo(e.clientX);
+  }
+
+  function endPan() {
+    pan.current = null;
+    setPanning(false);
+  }
+
+  function onWheel(e: WheelEvent) {
+    const dx = e.shiftKey ? e.deltaY : e.deltaX;
+    if (dx) panTo(off + dx);
+  }
+
   function onKeyDown(e: KeyboardEvent) {
     const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key];
-    if (step) onSeek(Math.min(total, Math.max(0, tick + step)));
+    if (step) onSeek(clamp(tick + step, 0, total));
     else if (e.key === "Home") onSeek(0);
     else if (e.key === "End") onSeek(total);
     else return;
     e.preventDefault();
   }
 
+  // Ruler: only the ticks in view.
+  const first = Math.max(0, Math.floor(off / slot));
+  const last = Math.min(total, Math.ceil((off + trackWidth) / slot));
+  const major = rulerStep(slot);
   const marks = [];
-  for (let t = 0; t <= total; t += minor || major) {
+  for (let t = first; t <= last; t++) {
     const isMajor = t % major === 0;
     marks.push(
       <span
         key={t}
         className="absolute w-px"
         style={{
-          left: at(t / total),
+          left: x(t),
           top: isMajor ? 46 : 52,
           height: isMajor ? 14 : 8,
           backgroundColor: isMajor ? "#8A8A8A" : "#CFCFCF",
@@ -118,8 +219,8 @@ export default function Timeline({
       marks.push(
         <span
           key={`label-${t}`}
-          className="absolute top-[31px] -translate-x-1/2 text-[11px] text-[#717171]"
-          style={{ left: at(t / total) }}
+          className="absolute top-[31px] -translate-x-1/2 text-[11px] whitespace-nowrap text-[#717171]"
+          style={{ left: x(t) }}
         >
           {clock(t)}
         </span>,
@@ -131,27 +232,35 @@ export default function Timeline({
       ref={ref}
       aria-label="Session timeline"
       onPointerDown={onPointerDown}
-      onPointerMove={(e) => e.currentTarget.hasPointerCapture(e.pointerId) && seekTo(e.clientX)}
-      className="relative shrink-0 touch-none overflow-hidden bg-white select-none"
+      onPointerMove={onPointerMove}
+      onPointerUp={endPan}
+      onPointerCancel={endPan}
+      onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+      onAuxClick={(e) => e.button === 1 && e.preventDefault()} // no middle-click paste
+      onWheel={onWheel}
+      className={`relative shrink-0 touch-none overflow-hidden bg-white select-none ${panning ? "cursor-grabbing" : ""}`}
       style={{ height }}
     >
       <span className="absolute top-[31px] left-6 text-xs font-semibold text-[#717171]">
         Session overview
       </span>
-      {marks}
-      <span
-        className="absolute top-[60px] h-px bg-[#D0D0D0]"
-        style={{ left: TRACK_LEFT, right: TRACK_RIGHT }}
-      />
+      {maxOffset > 0 && (
+        <span className="absolute top-[47px] left-6 text-[11px] text-[#9A9A9A]">
+          Middle-drag to pan
+        </span>
+      )}
 
       {run.agents.map((agent, i) => {
         const color = agentColor(run.agents, agent.id);
-        const top = LANES_TOP + i * LANE_STEP;
         return (
           <div
             key={agent.id}
             className="absolute right-6 left-6 rounded-md"
-            style={{ top, height: LANE_HEIGHT, backgroundColor: selected === agent.id ? tint(color) : "#F7F7F7" }}
+            style={{
+              top: LANES_TOP + i * LANE_STEP,
+              height: LANE_HEIGHT,
+              backgroundColor: selected === agent.id ? tint(color) : "#F7F7F7",
+            }}
           >
             <span
               className="absolute top-[17px] h-px bg-[#DDDDDD]"
@@ -165,68 +274,87 @@ export default function Timeline({
               <span className="size-2.5 rounded-full" style={{ backgroundColor: color }} />
               {agent.id}
             </button>
-            {/* Marks are positioned against the lane, which is inset 24px on both sides. */}
-            <div className="absolute inset-y-0 -right-6 -left-6">
-              {run.events
-                .filter((e) => e.agent === agent.id)
-                .map((event, j) => (
-                  <Mark key={j} event={event} x={at(event.tick / total)} color={color} />
-                ))}
-            </div>
           </div>
         );
       })}
 
-      {/* Zoom window and veil are clipped to the lanes; the veil hides events after the playhead. */}
-      <div className="pointer-events-none absolute inset-x-6 overflow-hidden" style={{ top: 62, height: lanesHeight }}>
-        <div className="absolute inset-y-0 -right-6 -left-6">
-          <span
-            className="absolute inset-y-0 -translate-x-1/2 border border-[#2F8F2F] bg-[#2F8F2F]/14"
-            style={{ left: `calc(${playhead} + 1px)`, width: 104 }}
-          />
-          <span
-            className="absolute inset-y-0 right-6 bg-white/60"
-            style={{ left: `calc(${playhead} + 1px)` }}
-          />
-        </div>
-      </div>
-      <span
-        className="pointer-events-none absolute -ml-px w-0.5 bg-[#2F8F2F]"
-        style={{ left: `calc(${playhead} + 1px)`, top: 26, height: 36 + lanesHeight }}
-      />
-      <span
-        role="slider"
-        tabIndex={0}
-        aria-label="Playhead"
-        aria-valuemin={0}
-        aria-valuemax={total}
-        aria-valuenow={tick}
-        aria-valuetext={`${clock(tick)}, tick ${tick}`}
-        onKeyDown={onKeyDown}
-        className="absolute top-1.5 flex h-[22px] w-12 -translate-x-1/2 cursor-grab items-center justify-center rounded-[11px] bg-[#2F8F2F] text-xs font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F1F1F]"
-        style={{ left: `calc(${playhead} + 1px)` }}
+      {/* Everything on the time axis lives in this clipped viewport, shifted by the pan offset. */}
+      <div
+        className="pointer-events-none absolute inset-y-0 overflow-hidden"
+        style={{ left: TRACK_LEFT - PAD, right: TRACK_RIGHT - PAD }}
       >
-        {clock(tick)}
-      </span>
+        {marks}
+        <span className="absolute top-[60px] h-px bg-[#D0D0D0]" style={{ left: x(0), width: total * slot }} />
+
+        {run.agents.map((agent, i) => {
+          const color = agentColor(run.agents, agent.id);
+          const top = LANES_TOP + i * LANE_STEP;
+          const chips: React.ReactNode[] = [];
+          for (let t = first; t <= Math.min(total, last + 1); t++) {
+            const group = groups.get(`${agent.id}|${t}`) ?? [];
+            group.forEach((event, j) => {
+              const peerColor = event.peer === "user" ? "#1F1F1F" : agentColor(run.agents, event.peer ?? "");
+              chips.push(
+                <span
+                  key={`${t}-${j}`}
+                  title={`t${event.tick} · ${describe(event)}${event.sentiment ? ` · ${event.sentiment.label}` : ""}`}
+                  className="pointer-events-auto absolute flex h-[34px] -translate-x-1/2 items-center"
+                  style={{ top, left: x(t) - slot / 2 + (j - (group.length - 1) / 2) * CHIP_STEP }}
+                >
+                  <Chip event={event} color={color} peerColor={peerColor} />
+                </span>,
+              );
+            });
+          }
+          return chips;
+        })}
+
+        {/* Current tick's window, and a veil over everything after the playhead. */}
+        <span
+          className="absolute border-x border-[#2F8F2F] bg-[#2F8F2F]/10"
+          style={{ top: 62, height: lanesHeight, left: playhead - slot, width: slot }}
+        />
+        <span className="absolute right-0 bg-white/60" style={{ top: 62, height: lanesHeight, left: playhead + 1 }} />
+        <span
+          className="absolute -ml-px w-0.5 bg-[#2F8F2F]"
+          style={{ left: playhead, top: 26, height: 36 + lanesHeight }}
+        />
+        <span
+          role="slider"
+          tabIndex={0}
+          aria-label="Playhead"
+          aria-valuemin={0}
+          aria-valuemax={total}
+          aria-valuenow={tick}
+          aria-valuetext={`${clock(tick)}, tick ${tick}`}
+          onKeyDown={onKeyDown}
+          className="pointer-events-auto absolute top-1.5 flex h-[22px] w-12 -translate-x-1/2 cursor-grab items-center justify-center rounded-[11px] bg-[#2F8F2F] text-xs font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F1F1F]"
+          style={{ left: playhead }}
+        >
+          {clock(tick)}
+        </span>
+      </div>
 
       <div
-        className="absolute right-6 flex items-center gap-5 text-[11px] text-[#717171]"
+        className="absolute right-6 flex items-center gap-4 text-[11px] text-[#717171]"
         style={{ top: LANES_TOP + run.agents.length * LANE_STEP }}
       >
-        <LegendItem label="send">
-          <span className="h-[7px] w-0.5 self-start bg-[#1F1F1F]" />
+        <LegendItem label="sent">
+          <span className="rounded-full bg-[#1F1F1F] px-1.5 text-[10px] font-semibold text-white">→ ID</span>
         </LegendItem>
-        <LegendItem label="receive">
-          <span className="h-[7px] w-0.5 self-end bg-[#1F1F1F]" />
+        <LegendItem label="received">
+          <span className="rounded-full border border-[#1F1F1F] px-1.5 text-[10px] font-semibold text-[#1F1F1F]">
+            ← ID
+          </span>
         </LegendItem>
         <LegendItem label="wait">
-          <span className="size-1 rounded-full bg-[#9A9A9A]" />
+          <span className="size-2 rounded-full border-2 border-[#9A9A9A]" />
         </LegendItem>
         <LegendItem label="error">
           <ErrorMark />
         </LegendItem>
         <LegendItem label="finish">
-          <span className="h-2.5 w-0.5 bg-[#1F1F1F]" />
+          <FinishFlag />
         </LegendItem>
       </div>
     </section>

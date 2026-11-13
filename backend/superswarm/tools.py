@@ -1,4 +1,4 @@
-"""Tool definitions the model calls: one to design a swarm, three to act on each tick."""
+"""Tool definitions the model calls: one to design a swarm, three to act on each tick, one to narrate it."""
 
 from pydantic import BaseModel, Field
 
@@ -6,9 +6,15 @@ from .project import AgentSpec, Project
 from .world import Action
 
 
-class SendMessage(BaseModel):
+class Outgoing(BaseModel):
     target: str = Field(description="ID of the agent to message")
     content: str = Field(min_length=1, description="The message")
+
+
+class SendMessage(BaseModel):
+    messages: list[Outgoing] = Field(
+        min_length=1, description="One message per recipient; message several agents at once to work in parallel"
+    )
 
 
 class Wait(BaseModel):
@@ -29,8 +35,8 @@ class AgentPlan(BaseModel):
     )
     context: str = Field(
         min_length=1,
-        description="What this agent knows at the start: the facts and excerpts from the "
-        "documents it needs, written for this agent",
+        description="Only what this agent would know at the start, taken from the documents. "
+        "Leave out facts held by others, so it must learn them through messages",
     )
 
 
@@ -86,21 +92,37 @@ DEFINE_SWARM = function(
 )
 
 
-def decision_tools(peers) -> list[dict]:
+class WorldSummary(BaseModel):
+    happened: str = Field(min_length=1, description="One or two sentences: what happened in this tick")
+    situation: str = Field(
+        min_length=1,
+        description="Two to four sentences: where things stand overall now, open questions, and what is likely next",
+    )
+
+
+SUMMARIZE = function(
+    "summarize",
+    "Summarize the latest tick and the overall situation for a human watching the swarm.",
+    WorldSummary,
+)
+
+
+def decision_tools(peers, can_finish=True) -> list[dict]:
     tools = []
     if peers:
-        send = function("send_message", "Send one message to an agent you are connected to.", SendMessage)
-        send["parameters"]["properties"]["target"]["enum"] = sorted(peers)
+        send = function("send_message", "Send messages to agents you are connected to.", SendMessage)
+        send["parameters"]["properties"]["messages"]["items"]["properties"]["target"]["enum"] = sorted(peers)
         tools.append(send)
     tools.append(function("wait", "Do nothing this tick.", Wait))
-    tools.append(function("finish", "Finish your task with its final result.", Finish))
+    if can_finish:
+        tools.append(function("finish", "Finish your task with its final result.", Finish))
     return tools
 
 
-def to_action(name: str, args: dict) -> Action:
+def to_action(name: str, args: dict) -> Action | list[Action]:
     if name == "send_message":
         call = SendMessage.model_validate(args)
-        return Action(kind="send", target=call.target, content=call.content)
+        return [Action(kind="send", target=m.target, content=m.content) for m in call.messages]
     if name == "wait":
         return Action(kind="wait")
     if name == "finish":

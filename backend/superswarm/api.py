@@ -1,9 +1,10 @@
 """HTTP API for the frontend. One FastAPI app, one APIController that owns every run."""
 
 import io
+import threading
 from pathlib import Path
 
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pypdf import PdfReader
 
 from . import llm
@@ -31,7 +32,12 @@ def extract_text(name, data):
         raise HTTPException(400, f"{name}: not UTF-8 text") from exc
 
 
-def create_app(controller: APIController | None = None) -> FastAPI:
+def in_thread(fn, *args):
+    """Runs go in daemon threads, not BackgroundTasks, so stopping the server never waits on one."""
+    threading.Thread(target=fn, args=args, daemon=True).start()
+
+
+def create_app(controller: APIController | None = None, launch=in_thread) -> FastAPI:
     controller = controller or APIController()
     app = FastAPI(title="SuperSwarm")
     app.state.controller = controller
@@ -49,7 +55,6 @@ def create_app(controller: APIController | None = None) -> FastAPI:
 
     @app.post("/api/projects", status_code=202)
     async def create_project(
-        background: BackgroundTasks,
         goal: str = Form(...),
         files: list[UploadFile] = File(...),
     ):
@@ -69,8 +74,8 @@ def create_app(controller: APIController | None = None) -> FastAPI:
             raise HTTPException(400, "files contain no text")
 
         documents = "\n\n".join(sections)
-        run = controller.create(goal, meta)
-        background.add_task(controller.execute, run["id"], goal, documents)
+        run = dict(controller.create(goal, meta))  # snapshot: the run thread mutates the stored one
+        launch(controller.execute, run["id"], goal, documents)
         return run
 
     return app

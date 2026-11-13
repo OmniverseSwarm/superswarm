@@ -11,7 +11,7 @@ def scripted(agent, messages, peers):
             return Action(kind="send", target="beta", content=last.content)
         if last.sender == "beta":
             return Action(kind="send", target="gamma", content="Assess supplies.")
-        reports = [m.content for m in agent.history + messages if m.sender != "user"]
+        reports = [m.content for m in agent.history + messages if m.sender not in ("user", agent.id)]
         return Action(kind="finish", content=" ".join(reports))
     if agent.id == "beta":
         return Action(kind="send", target="alpha", content="Contain the hazard before recovery.")

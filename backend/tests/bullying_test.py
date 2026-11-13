@@ -17,7 +17,7 @@ def scripted(agent, messages, peers):
             return Action(kind="send", target="beta", content="Assess Jordan's safety and attendance.")
         if last.sender == "beta":
             return Action(kind="send", target="gamma", content="Gather evidence without exposing Jordan.")
-        reports = [m.content for m in agent.history + messages if m.sender != "user"]
+        reports = [m.content for m in agent.history + messages if m.sender not in ("user", agent.id)]
         return Action(kind="finish", content="\n".join(reports))
     if agent.id == "beta":
         return Action(kind="send", target="alpha", content=SAFETY_REPORT)
@@ -68,10 +68,10 @@ def test_sectors_cannot_bypass_the_coordinator():
         return scripted(agent, messages, peers)
 
     world = build_bullying_world()
-    with pytest.raises(RuntimeError, match="stalled"):
+    with pytest.raises(RuntimeError, match="tick limit"):  # beta is told why and keeps trying
         world.run(leaky, goal="alpha")
 
-    assert errors(world) == [(2, "error", "beta", "ValueError", "recipient is not a neighbor")]
+    assert errors(world)[0] == (2, "error", "beta", "ValueError", "recipient is not a neighbor")
     assert world.agents["gamma"].history == []
 
 

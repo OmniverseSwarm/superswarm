@@ -5,10 +5,18 @@ import { useEffect, useState } from "react";
 import AgentGraph from "@/components/AgentGraph";
 import AgentHistory from "@/components/AgentHistory";
 import Timeline from "@/components/Timeline";
+import WorldSummary from "@/components/WorldSummary";
 import { SECONDS_PER_TICK, clock, fetchRun, type Run } from "@/lib/swarm";
 
 const outline =
   "rounded-[18px] border border-[#CFCFCF] px-4 py-2 text-sm font-semibold text-[#1F1F1F] disabled:opacity-40";
+
+/** ": alvarez thinking", ": alvarez, sam thinking", ": 5 agents thinking", or nothing. */
+function thinkingLabel(thinking: string[] | string | null) {
+  const ids = Array.isArray(thinking) ? thinking : thinking ? [thinking] : []; // older runs sent one id
+  if (ids.length === 0) return "";
+  return `: ${ids.length <= 2 ? ids.join(", ") : `${ids.length} agents`} thinking`;
+}
 
 function Status({ children }: { children: React.ReactNode }) {
   return (
@@ -57,7 +65,7 @@ function Replay({ run, goal }: { run: Run; goal: string }) {
         <div className="flex items-center gap-2.5">
           <span className="text-sm font-semibold whitespace-pre text-[#1F1F1F]" aria-live="polite">
             {clock(tick)} / {clock(run.ticks)}  ·  Tick {tick} / {run.ticks}
-            {live && `  ·  Live${run.thinking ? `: ${run.thinking} thinking` : ""}`}
+            {live && `  ·  Live${thinkingLabel(run.thinking)}`}
             {run.status === "failed" && `  ·  Failed: ${run.error}`}
           </span>
           <button type="button" className={outline} disabled={tick <= 0} onClick={() => seek(tick - 1)}>
@@ -82,14 +90,20 @@ function Replay({ run, goal }: { run: Run; goal: string }) {
       </header>
       <hr className="border-[#E2E2E2]" />
 
+      {/* Graph and timeline share the left column; the sidebar runs the full height on the right. */}
       <div className="flex min-h-0 flex-1">
-        <AgentGraph run={run} tick={tick} current={current} selected={selected} onSelect={setSelected} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <AgentGraph run={run} tick={tick} current={current} selected={selected} onSelect={setSelected} />
+          <hr className="border-[#E2E2E2]" />
+          <Timeline run={run} tick={tick} selected={selected} onSeek={seek} onSelect={setSelected} />
+        </div>
         <div className="w-px shrink-0 bg-[#E2E2E2]" />
-        <AgentHistory key={selected} run={run} tick={tick} agentId={selected} />
+        <div className="flex w-96 shrink-0 flex-col overflow-y-auto">
+          <WorldSummary run={run} tick={tick} live={live} onSeek={seek} />
+          <hr className="border-[#E2E2E2]" />
+          <AgentHistory key={selected} run={run} tick={tick} agentId={selected} />
+        </div>
       </div>
-      <hr className="border-[#E2E2E2]" />
-
-      <Timeline run={run} tick={tick} selected={selected} onSeek={seek} onSelect={setSelected} />
     </main>
   );
 }
