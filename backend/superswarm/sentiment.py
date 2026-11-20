@@ -7,6 +7,11 @@ from functools import cache
 log = logging.getLogger(__name__)
 
 MODEL = "finiteautomata/bertweet-base-sentiment-analysis"
+# The repo's main branch only has pickle weights (pytorch_model.bin). Loading main downloads those
+# and then, in a background thread, Hugging Face's converted model.safetensors as well (~1 GB in all),
+# and asks the Hub again on every start. Pin the official conversion commit instead (refs/pr/7 by
+# SFconvertbot): the same weights as safetensors, one download, and nothing else fetched once cached.
+REVISION = "6d7c035ded1ded48763ec4701d34412c0607c34f"
 LABELS = {"POS": "positive", "NEU": "neutral", "NEG": "negative"}
 _lock = threading.Lock()  # one inference at a time; the pipeline is not thread-safe
 
@@ -15,7 +20,13 @@ _lock = threading.Lock()  # one inference at a time; the pipeline is not thread-
 def _pipeline():
     from transformers import pipeline  # slow import, so only when the first message arrives
 
-    return pipeline("text-classification", model=MODEL, device="cpu")
+    return pipeline(
+        "text-classification",
+        model=MODEL,
+        revision=REVISION,
+        model_kwargs={"use_safetensors": True},
+        device="cpu",
+    )
 
 
 def classify(texts: list[str]) -> list[dict]:
