@@ -19,7 +19,7 @@ fn main() -> anyhow::Result<()> {
     let user = r#"{"connected_agents":["counselor","teacher"],"recent_history":[],"new_messages":[{"sender":"user","receiver":"principal_chen","content":"A student reported being bullied in the cafeteria. Find out what happened and decide on next steps."}]}"#;
     for _ in 0..2 {
         let t = Instant::now();
-        let reply = gemma.complete(system, user, &grammar::decision(&peers, true), 700).map_err(anyhow::Error::msg)?;
+        let reply = gemma.complete(system, user, &grammar::decision(&peers, true, true), 700).map_err(anyhow::Error::msg)?;
         let v: serde_json::Value = serde_json::from_str(&reply)?;
         println!("decision {:.1}s: {v}", t.elapsed().as_secs_f32());
     }

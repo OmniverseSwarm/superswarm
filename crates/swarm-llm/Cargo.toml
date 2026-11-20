@@ -14,3 +14,7 @@ swarm-core = { path = "../swarm-core" }
 
 [dev-dependencies]
 serde_json.workspace = true
+
+# Apple's clang has no OpenMP; llama.cpp uses its own thread pool there.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+llama-cpp-2 = { workspace = true, features = ["openmp"] }

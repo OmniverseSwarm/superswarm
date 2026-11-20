@@ -12,7 +12,9 @@ serde_json = "1"
 anyhow = "1"
 # rune is pre-release and not on crates.io; its README says to pin a rev of `dev` (never rewritten).
 rune = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
-llama-cpp-2 = "0.1.161"
+# no default features: `common` builds a C++ shim (wrapper_common.cpp) that fails on macOS, and
+# OpenMP is enabled per platform in swarm-llm.
+llama-cpp-2 = { version = "0.1.161", default-features = false }
 
 # rune ships patched copies of these in its repo and says "apps that build Rune patch it too";
 # a dependency's [patch] does not apply to the workspace that uses it. Keep the rev equal to rune's.
