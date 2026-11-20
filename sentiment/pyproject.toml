@@ -1,0 +1,15 @@
+[project]
+name = "superswarm-sentiment"
+version = "0.1.0"
+description = "Linear SVM sentiment model for SuperSwarm messages, trained in PyTorch and exported to ONNX"
+requires-python = ">=3.14"
+dependencies = ["torch", "numpy", "onnx", "onnxruntime"]
+
+# CPU-only torch: a linear SVM on sparse features trains in seconds without CUDA wheels.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }

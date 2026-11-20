@@ -1,0 +1,19 @@
+[package]
+name = "superswarm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[features]
+cuda = ["swarm-llm/cuda"]
+# Headless snapshots and scripts in release builds (`--snap`, `--tree`, ...).
+tooling = ["rune/tooling"]
+
+[dependencies]
+swarm-core = { path = "../swarm-core" }
+swarm-llm = { path = "../swarm-llm" }
+rune.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+ureq = "3"
+sha2 = "0.10"

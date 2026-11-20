@@ -9,3 +9,7 @@ wheels/
 # Virtual environments
 .venv
 .env
+# Rust
+target/
+# local GGUF models (downloaded, multi-GB)
+models/

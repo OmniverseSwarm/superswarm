@@ -98,3 +98,8 @@ The tests never call a real model, and they use a fake sentiment classifier.
 ## Known issue
 
 `backend/superswarm/scenarios/__init__.py` currently fails to import (`PROJECTS = {... for p in (BULLYING)}`, and `SEAL` is missing). Until it is fixed, `uv run pytest` with no arguments, `uv run python main.py` and the MCP server will fail at import. The web app does not use that module and is unaffected.
+
+
+## Running the new version
+
+`cargo run --release -p superswarm`

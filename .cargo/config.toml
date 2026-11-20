@@ -1,0 +1,9 @@
+# Local build settings for llama.cpp's CUDA backend (read by CMake on first configure).
+# nvcc 13.2 accepts GCC <= 15, and Fedora 44's default is GCC 16, so nvcc uses gcc15-c++ as host.
+# CUDAARCHS builds kernels only for this GPU (RTX 3060 = sm_86), which cuts the build a lot.
+# Change or remove both on another machine.
+[env]
+CUDAHOSTCXX = "/usr/bin/g++-15"
+CUDAARCHS = "86"
+# Rust links position-independent executables; nvcc's objects must be PIC too.
+CUDAFLAGS = "-Xcompiler=-fPIC"

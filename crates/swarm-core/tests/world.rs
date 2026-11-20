@@ -1,0 +1,172 @@
+use std::collections::BTreeSet;
+use std::sync::Barrier;
+use std::time::Duration;
+
+use swarm_core::{Action, Agent, EventKind, Message, Turn, World};
+
+fn star() -> World {
+    let ids = ["hub", "a", "b", "c"];
+    let mut edges = Vec::new();
+    for p in &ids[1..] {
+        edges.push(("hub".to_string(), p.to_string()));
+        edges.push((p.to_string(), "hub".to_string()));
+    }
+    let mut world = World::new(ids.iter().map(|i| Agent::new(i, i, "role", "context")).collect(), &edges).unwrap();
+    world.deliver(Message { sender: "user".into(), receiver: "hub".into(), content: "go".into() });
+    world
+}
+
+fn send(to: &str, content: &str) -> Action {
+    Action::Send { target: to.into(), content: content.into() }
+}
+
+fn heard(turn: &Turn<'_>) -> BTreeSet<String> {
+    turn.agent.history.iter().chain(turn.messages).map(|m| m.sender.clone()).collect()
+}
+
+fn errors(world: &World) -> Vec<(u32, String, String)> {
+    world.events.iter().filter(|e| e.kind == EventKind::Error).map(|e| (e.tick, e.agent.clone(), e.content.clone())).collect()
+}
+
+#[test]
+fn hub_fans_out_and_finishes_after_everyone_reports() {
+    let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+        if t.agent.id == "hub" {
+            if t.messages.last().unwrap().sender == "user" {
+                return Ok(t.peers.iter().map(|p| send(p, "report")).collect());
+            }
+            let peers: BTreeSet<String> = t.peers.iter().cloned().collect();
+            return Ok(vec![if heard(t).is_superset(&peers) { Action::Finish { content: "plan".into() } } else { Action::Wait }]);
+        }
+        Ok(vec![send("hub", &format!("{} report", t.agent.id))])
+    };
+    let mut world = star();
+    assert_eq!(world.run(&decide, "hub", 10, |_| {}).unwrap(), "plan");
+    assert_eq!(world.steps, 3);
+    assert!(errors(&world).is_empty());
+    // the hub remembers the three messages it sent, not only what it received
+    let sent = world.agent("hub").unwrap().history.iter().filter(|m| m.sender == "hub").count();
+    assert_eq!(sent, 3);
+}
+
+#[test]
+fn early_finish_is_rejected_with_a_notice_and_the_goal_recovers() {
+    let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+        if t.agent.id != "hub" {
+            return Ok(vec![send("hub", "r")]);
+        }
+        let last = t.messages.last().unwrap();
+        if last.sender == "user" {
+            return Ok(vec![send("a", "q")]);
+        }
+        if last.sender == "system" {
+            let h = heard(t);
+            return Ok(t.peers.iter().filter(|p| !h.contains(*p)).map(|p| send(p, "q")).collect());
+        }
+        Ok(vec![Action::Finish { content: "plan".into() }])
+    };
+    let mut world = star();
+    assert_eq!(world.run(&decide, "hub", 10, |_| {}).unwrap(), "plan");
+    assert_eq!(errors(&world), vec![(3, "hub".into(), "you have not heard from b, c yet".into())]);
+}
+
+#[test]
+fn only_the_goal_may_finish() {
+    let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+        assert_eq!(t.can_finish, t.agent.id == "hub");
+        if t.agent.id == "hub" {
+            return Ok(vec![send("a", "q")]);
+        }
+        Ok(vec![Action::Finish { content: "mine".into() }])
+    };
+    let mut world = star();
+    let _ = world.run(&decide, "hub", 2, |_| {});
+    assert_eq!(errors(&world)[0].2, "only hub can finish; report to it or wait instead");
+    // and it hears why on its next turn
+    assert_eq!(world.agent("a").unwrap().inbox[0].sender, "system");
+}
+
+#[test]
+fn invalid_combinations_are_refused() {
+    let world = star();
+    let cases: Vec<(Vec<Action>, &str)> = vec![
+        (vec![], "expected an action"),
+        (vec![send("a", "x"), Action::Wait], "only sends can be combined"),
+        (vec![send("a", "x"), send("a", "y")], "one message per recipient"),
+        (vec![send("nobody", "x")], "recipient is not a neighbor"),
+        (vec![send("a", "  ")], "empty message"),
+    ];
+    for (actions, why) in cases {
+        let mut w = star();
+        let decide = move |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+            Ok(if t.agent.id == "hub" { actions.clone() } else { vec![Action::Wait] })
+        };
+        w.tick(&decide);
+        assert_eq!(errors(&w)[0].2, why);
+    }
+    drop(world);
+}
+
+#[test]
+fn agents_in_a_tick_decide_concurrently() {
+    let barrier = Barrier::new(3); // only passes if a, b and c are deciding at once
+    let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+        if t.agent.id == "hub" {
+            if t.messages.last().unwrap().sender == "user" {
+                return Ok(t.peers.iter().map(|p| send(p, "report")).collect());
+            }
+            return Ok(vec![Action::Finish { content: "done".into() }]);
+        }
+        barrier.wait();
+        Ok(vec![send("hub", "ok")])
+    };
+    let mut world = star();
+    assert_eq!(world.run(&decide, "hub", 10, |_| {}).unwrap(), "done");
+}
+
+#[test]
+fn events_stay_in_agent_order_whatever_finishes_first() {
+    let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+        if t.agent.id == "hub" {
+            if t.messages.last().unwrap().sender == "user" {
+                return Ok(t.peers.iter().map(|p| send(p, "report")).collect());
+            }
+            return Ok(vec![Action::Finish { content: "done".into() }]);
+        }
+        let delay = match t.agent.id.as_str() { "a" => 60, "b" => 30, _ => 0 };
+        std::thread::sleep(Duration::from_millis(delay)); // c answers first, a last
+        Ok(vec![send("hub", &format!("{} ok", t.agent.id))])
+    };
+    let mut world = star();
+    world.run(&decide, "hub", 10, |_| {}).unwrap();
+    let tick2: Vec<&str> =
+        world.events.iter().filter(|e| e.tick == 2 && e.kind == EventKind::Send).map(|e| e.agent.as_str()).collect();
+    assert_eq!(tick2, ["a", "b", "c"]);
+}
+
+#[test]
+fn a_failing_decision_is_logged_and_the_run_stalls_cleanly() {
+    // the goal fails on the prompt and on both nudges
+    let decide = |_: &Turn<'_>| -> Result<Vec<Action>, String> { Err("model offline".into()) };
+    let mut world = star();
+    let err = world.run(&decide, "hub", 5, |_| {}).unwrap_err();
+    assert_eq!(err.to_string(), "stalled without a result");
+    assert_eq!(errors(&world).iter().map(|e| e.0).collect::<Vec<_>>(), [1, 2, 3]);
+}
+
+#[test]
+fn an_idle_goal_is_nudged_before_the_run_counts_as_stalled() {
+    let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+        if t.agent.id != "hub" {
+            return Ok(vec![send("hub", "r")]);
+        }
+        let last = t.messages.last().unwrap();
+        Ok(vec![match last.sender.as_str() {
+            "user" => return Ok(t.peers.iter().map(|p| send(p, "q")).collect()),
+            "system" => Action::Finish { content: "plan".into() },
+            _ => Action::Wait, // heard everyone, then idles
+        }])
+    };
+    let mut world = star();
+    assert_eq!(world.run(&decide, "hub", 10, |_| {}).unwrap(), "plan");
+}

@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/swarm-core", "crates/swarm-llm", "crates/superswarm"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+# rune is pre-release and not on crates.io; its README says to pin a rev of `dev` (never rewritten).
+rune = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
+llama-cpp-2 = "0.1.161"
+
+# rune ships patched copies of these in its repo and says "apps that build Rune patch it too";
+# a dependency's [patch] does not apply to the workspace that uses it. Keep the rev equal to rune's.
+[patch.crates-io]
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
+
+# rune's own note: full debug info for its crates makes builds use 18-23 GB of RAM.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 2  # llama.cpp bindings and the renderer are unusably slow unoptimized
