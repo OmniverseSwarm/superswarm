@@ -13,7 +13,8 @@ use crate::project::{AgentSpec, Project};
 use crate::world::{Action, Event, EventKind, Turn, World};
 
 pub const MAX_DOCUMENT_CHARS: usize = 24_000; // the planner's share of a 16k-token context
-pub const MAX_TICKS: u32 = 40;
+/// A safety stop; the goal must finish by the world's deadline (12 ticks) well before this.
+pub const MAX_TICKS: u32 = 20;
 const HISTORY: usize = 20;
 const MAX_NARRATED_CHARS: usize = 600;
 
@@ -84,6 +85,7 @@ const PLANNER: &str = "You design multi-agent simulations. Read the user's goal 
 - title: a two to four word label. role: the agent's responsibilities, its stance and priors, who it reports to, and when its part is done.
 - context: only what that agent would plausibly know at the start, quoted or closely paraphrased from the documents. Never invent facts.
 - Keep information where it lives. Leave out other people's private thoughts, events the agent did not witness or hear about, and narrator-only material (summaries of the whole situation, hidden motives, possible outcomes). Agents learn what others know by messaging them; leaking it breaks the simulation. Roles and the prompt must not leak hidden facts either.
+- Cast the actual people or organizations in the documents who make, influence or live with the decision (the officials who vote, the executives who sign, the people affected), each with their own interests. Never invent analysts, researchers, advisors or observers to study or report on the situation unless the documents name them.
 - coordinator: the id of the agent who would realistically be responsible for the goal (a decision maker, not someone the situation happens to). It receives the prompt, consults the others, and finishes with the final result once it has heard from all of them. It must be one of the agents.
 - edges: [sender, receiver] pairs using the ids above, for agents who would talk to each other directly besides the coordinator. The coordinator is always connected to everyone.
 - prompt: the opening message delivered to the coordinator.";
@@ -97,6 +99,7 @@ Your starting context:
 {context}
 
 You know only your starting context and what you have been told. Your history shows messages you received and sent.
+Messages are the conversation itself: say what you would say in person. Never propose meetings, calls or times to talk. Every message must add something new (a fact you know, your position, a decision, or a direct question); never repeat or paraphrase a message. When someone writes to you, answer them.
 Decisions:
 - {\"action\":\"send\",\"messages\":[{\"to\":\"<id>\",\"content\":\"...\"}]} sends one message to each listed agent; message several at once to work in parallel. Only agents in connected_agents can be messaged.{wait}{finish}
 Keep each message under 80 words, specific, and in character.";
@@ -219,12 +222,19 @@ impl<'m> Controller<'m> {
             .replace("{wait}", wait)
             .replace("{finish}", finish);
         let recent = &agent.history[agent.history.len().saturating_sub(HISTORY)..];
-        let state = json!({
+        let mut state = json!({
+            "tick": turn.tick,
+            "ticks_left": turn.ticks_left,
             "connected_agents": turn.peers,
             "recent_history": recent,
             "new_messages": turn.messages,
         });
-        let reply = self.model.complete(&system, &state.to_string(), &grammar::decision(turn.peers, turn.can_finish, turn.can_wait), 700)?;
+        if turn.can_finish {
+            state["not_heard_from_yet"] = json!(turn.waiting_on);
+        }
+        let none = BTreeSet::new();
+        let peers = if turn.can_send { turn.peers } else { &none };
+        let reply = self.model.complete(&system, &state.to_string(), &grammar::decision(peers, turn.can_finish, turn.can_wait), 700)?;
         let decision: DecisionJson = serde_json::from_str(&reply).map_err(|e| format!("bad decision JSON: {e}"))?;
         Ok(match decision {
             DecisionJson::Send { messages } => {
@@ -342,26 +352,39 @@ impl<'m> Controller<'m> {
             });
             result
         };
-        let outcome = world.run(&decide, &project.goal, MAX_TICKS, |w| {
-            let tick = w.steps;
-            let fresh: Vec<Event> = w.events.iter().filter(|e| e.tick == tick).cloned().collect();
-            for e in &fresh {
-                if matches!(e.kind, EventKind::Send | EventKind::Finish) {
-                    self.sentiment(&e.content);
+        // Narration runs on its own thread, a tick behind, so its model call overlaps the next
+        // tick's decisions (and is batched with them) instead of holding the run up.
+        let (narrate, narration) = std::sync::mpsc::channel::<(u32, Vec<Event>)>();
+        let update = &update;
+        let view_ref = &view;
+        let outcome = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                for (tick, fresh) in narration {
+                    let Ok(snapshot) = view_ref.lock().map(|v| v.clone()) else { continue };
+                    match self.narrate(&snapshot, tick, &fresh) {
+                        Ok(summary) => update(&|v| v.summaries.push(summary.clone())),
+                        Err(e) => log::warn!("summary of tick {tick} failed: {e}"),
+                    }
                 }
-            }
-            let entries = self.entries(w);
-            update(&|v| {
-                v.ticks = tick;
-                v.events = entries.clone();
             });
-            let snapshot = view.lock().map(|v| v.clone());
-            if let Ok(snapshot) = snapshot {
-                match self.narrate(&snapshot, tick, &fresh) {
-                    Ok(summary) => update(&|v| v.summaries.push(summary.clone())),
-                    Err(e) => log::warn!("summary of tick {tick} failed: {e}"),
-                }
-            }
+            let outcome = world.run(&decide, &project.goal, MAX_TICKS, |w| {
+                let tick = w.steps;
+                let fresh: Vec<Event> = w.events.iter().filter(|e| e.tick == tick).cloned().collect();
+                // score the tick's messages concurrently, so the engine batches them
+                std::thread::scope(|s| {
+                    for e in fresh.iter().filter(|e| matches!(e.kind, EventKind::Send | EventKind::Finish)) {
+                        s.spawn(|| self.sentiment(&e.content));
+                    }
+                });
+                let entries = self.entries(w);
+                update(&|v| {
+                    v.ticks = tick;
+                    v.events = entries.clone();
+                });
+                let _ = narrate.send((tick, fresh));
+            });
+            drop(narrate);
+            outcome
         });
         let entries = self.entries(&world);
         update(&|v| {

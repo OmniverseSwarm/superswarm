@@ -110,8 +110,32 @@ pub struct Turn<'a> {
     pub messages: &'a [Message],
     pub peers: &'a BTreeSet<String>,
     pub can_finish: bool,
-    /// False for the goal when nobody else is working: waiting would only stall the run.
+    /// False once the deadline has passed for the goal: it may only finish.
+    pub can_send: bool,
+    /// False with unanswered mail from another agent, and for the goal when nobody else is
+    /// working: waiting then only stalls the run.
     pub can_wait: bool,
+    pub tick: u32,
+    /// Ticks left before the goal must finish.
+    pub ticks_left: u32,
+    /// For the goal: unfinished neighbors it has not heard from yet.
+    pub waiting_on: Vec<String>,
+}
+
+/// Messages this similar (shared words over all words) say nothing new.
+pub const REPEAT_SIMILARITY: f32 = 0.6;
+
+fn words(text: &str) -> BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2).map(str::to_lowercase).collect()
+}
+
+/// Whether `a` mostly repeats `b`. Short messages (under four content words) never count.
+pub fn repeats(a: &str, b: &str) -> bool {
+    let (a, b) = (words(a), words(b));
+    if a.len() < 4 || b.len() < 4 {
+        return false;
+    }
+    a.intersection(&b).count() as f32 / a.union(&b).count() as f32 >= REPEAT_SIMILARITY
 }
 
 /// A decision maker. `Err` is a failure to decide at all (the model errored), not an invalid
@@ -127,6 +151,9 @@ impl<F: Fn(&Turn<'_>) -> Result<Vec<Action>, String> + Sync> Decide for F {
 }
 
 const MAX_NUDGES: u32 = 2;
+/// Ticks before the goal must finish, unless the caller sets another.
+pub const DEADLINE: u32 = 12;
+const TIME_UP: &str = "Time is up. This is your last turn: finish now with your final result, based on what you have learned.";
 const NUDGE: &str = "Nobody else is doing anything right now, so nothing will reach you by waiting. \
 Ask a follow-up question, or finish with your final result.";
 
@@ -138,6 +165,9 @@ pub struct World {
     pub results: HashMap<String, String>,
     pub steps: u32,
     pub goal: Option<String>,
+    /// The tick on which the goal must finish: it may then only finish, heard from everyone
+    /// or not.
+    pub deadline: u32,
 }
 
 impl World {
@@ -156,7 +186,7 @@ impl World {
             }
             peers.get_mut(sender).map(|p| p.insert(receiver.clone()));
         }
-        Ok(Self { agents, index, peers, events: Vec::new(), results: HashMap::new(), steps: 0, goal: None })
+        Ok(Self { agents, index, peers, events: Vec::new(), results: HashMap::new(), steps: 0, goal: None, deadline: DEADLINE })
     }
 
     pub fn agent(&self, id: &str) -> Option<&Agent> {
@@ -173,10 +203,32 @@ impl World {
         }
     }
 
+    fn past_deadline(&self, agent: &Agent) -> bool {
+        self.goal.as_deref() == Some(agent.id.as_str()) && self.steps >= self.deadline
+    }
+
+    /// Unfinished neighbors of `agent` it has not heard from.
+    fn silent(&self, agent: &Agent) -> Vec<String> {
+        let heard: BTreeSet<&str> = agent.history.iter().chain(agent.inbox.iter()).map(|m| m.sender.as_str()).collect();
+        self.peers[&agent.id]
+            .iter()
+            .filter(|p| !heard.contains(p.as_str()) && !self.agent(p).is_some_and(|a| a.done))
+            .cloned()
+            .collect()
+    }
+
+    /// Mail from another agent (not the user or the system) that this agent must answer.
+    fn has_peer_mail(&self, agent: &Agent) -> bool {
+        agent.inbox.iter().any(|m| self.index.contains_key(&m.sender))
+    }
+
     fn validate(&self, agent: &Agent, actions: &[Action]) -> Result<(), Rejection> {
         let invalid = |why: &str| Err(Rejection::Invalid(why.into()));
         if actions.is_empty() {
             return invalid("expected an action");
+        }
+        if self.past_deadline(agent) && !matches!(actions, [Action::Finish { .. }]) {
+            return invalid("time is up, so you can only finish");
         }
         if actions.len() > 1 {
             if actions.iter().any(|a| !matches!(a, Action::Send { .. })) {
@@ -200,8 +252,15 @@ impl World {
                     if content.trim().is_empty() {
                         return invalid("empty message");
                     }
+                    if agent.history.iter().chain(agent.inbox.iter()).any(|m| repeats(content, &m.content)) {
+                        return invalid("your message repeats an earlier one; say something new: a fact you know, your position, a decision, or a direct question");
+                    }
                 }
-                Action::Wait => {}
+                Action::Wait => {
+                    if self.has_peer_mail(agent) {
+                        return invalid("you have unanswered messages; reply to them instead of waiting");
+                    }
+                }
                 Action::Finish { content } => {
                     if content.trim().is_empty() {
                         return invalid("finish requires a result");
@@ -210,14 +269,8 @@ impl World {
                         if &agent.id != goal {
                             return Err(Rejection::Invalid(format!("only {goal} can finish; report to it or wait instead")));
                         }
-                        let heard: BTreeSet<&str> =
-                            agent.history.iter().chain(agent.inbox.iter()).map(|m| m.sender.as_str()).collect();
-                        let silent: Vec<&str> = self.peers[&agent.id]
-                            .iter()
-                            .filter(|p| !heard.contains(p.as_str()) && !self.agent(p).is_some_and(|a| a.done))
-                            .map(String::as_str)
-                            .collect();
-                        if !silent.is_empty() {
+                        let silent = self.silent(agent);
+                        if !silent.is_empty() && !self.past_deadline(agent) {
                             return Err(Rejection::NotReady(format!("you have not heard from {} yet", silent.join(", "))));
                         }
                     }
@@ -267,12 +320,17 @@ impl World {
                 .map(|(i, messages)| {
                     let agent = &self.agents[*i];
                     let is_goal = self.goal.as_deref() == Some(agent.id.as_str());
+                    let late = self.past_deadline(agent);
                     let turn = Turn {
                         agent,
                         messages,
                         peers: &self.peers[&agent.id],
                         can_finish: self.goal.as_deref().is_none_or(|g| g == agent.id),
-                        can_wait: !is_goal || others_busy(&agent.id),
+                        can_send: !late,
+                        can_wait: !late && !self.has_peer_mail(agent) && (!is_goal || others_busy(&agent.id)),
+                        tick: self.steps,
+                        ticks_left: self.deadline.saturating_sub(self.steps),
+                        waiting_on: if is_goal { self.silent(agent) } else { Vec::new() },
                     };
                     scope.spawn(move || decide.decide(&turn))
                 })
@@ -353,6 +411,9 @@ impl World {
         for _ in 0..max_ticks {
             if let Some(result) = self.results.get(goal) {
                 return Ok(result.clone());
+            }
+            if self.steps + 1 == self.deadline && self.agent(goal).is_some_and(|a| !a.done) {
+                self.deliver(Message { sender: "system".into(), receiver: goal.into(), content: TIME_UP.into() });
             }
             if !self.agents.iter().any(|a| !a.done && !a.inbox.is_empty()) {
                 // Everyone is idle: a goal that waited after hearing back would otherwise end

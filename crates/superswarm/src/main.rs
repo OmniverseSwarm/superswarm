@@ -275,7 +275,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     row().key("root").w_full().h_full().fill(p.bg).child(main).child(sidebar::view(s, &p))
 }
 
-fn poll(s: &mut State, t: f64, _: &mut Tx) -> bool {
+fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if let Ok(shared) = s.shared.lock() {
         if shared.version != s.seen {
@@ -305,7 +305,11 @@ fn poll(s: &mut State, t: f64, _: &mut Tx) -> bool {
         s.pan = timeline::auto_pan(s);
     }
     graph::step(s, dt);
-    true // the graph floats while a run is on screen
+    // The graph floats, packets travel and playback advances from the frame clock, so ask for
+    // the next frame ourselves instead of waiting for input or an engine wake to bring one.
+    // rune paces this to the display and slows it while the window is hidden.
+    tx.wake_after(std::time::Duration::ZERO);
+    true
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {

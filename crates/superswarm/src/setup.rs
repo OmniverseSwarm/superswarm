@@ -97,7 +97,7 @@ pub fn view(s: &State, p: &Palette) -> El {
         .child(
             el().key("choose").px(10.0).h(26.0).center().radius(6.0).fill(p.chip).hover(p.hover).cursor(rune::Cursor::Pointer)
                 .child(text("Choose file…").font(type_::LABEL).color(p.text))
-                .on_press_tx(|_: &mut State, tx| {
+                .on_press(|_: &mut State, tx: &mut rune::Tx| {
                     let options = FileDialogOptions { title: "Add a document".into(), ..Default::default() }.filter("Documents", &["md", "txt", "markdown"]);
                     tx.open_file(options, |s: &mut State, answer, _| match answer {
                         Ok(Some(path)) => s.add_files(&[path]),

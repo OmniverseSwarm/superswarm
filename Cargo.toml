@@ -11,20 +11,20 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
 # rune is pre-release and not on crates.io; its README says to pin a rev of `dev` (never rewritten).
-rune = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
-# no default features: `common` builds a C++ shim (wrapper_common.cpp) that fails on macOS, and
-# OpenMP is enabled per platform in swarm-llm.
+rune = { git = "https://github.com/anomalyco/rune", rev = "870de38da605e61b2e584a28051861882d5ed7a1" }
+# No default features, so OpenMP can be enabled per platform in swarm-llm (Apple's clang has none).
+# This does NOT turn off llama-cpp-sys-2's `common` C++ shim: llama-cpp-2 depends on the sys crate
+# with its defaults, so wrapper_common.cpp is always built (see .cargo/config.toml for macOS).
 llama-cpp-2 = { version = "0.1.161", default-features = false }
 
 # rune ships patched copies of these in its repo and says "apps that build Rune patch it too";
 # a dependency's [patch] does not apply to the workspace that uses it. Keep the rev equal to rune's.
 [patch.crates-io]
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "8f215f2353ec1d07f7fa9fa3020dde45b8445721" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "870de38da605e61b2e584a28051861882d5ed7a1" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "870de38da605e61b2e584a28051861882d5ed7a1" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "870de38da605e61b2e584a28051861882d5ed7a1" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "870de38da605e61b2e584a28051861882d5ed7a1" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "870de38da605e61b2e584a28051861882d5ed7a1" }
 
 # rune's own note: full debug info for its crates makes builds use 18-23 GB of RAM.
 [profile.dev]

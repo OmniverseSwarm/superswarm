@@ -170,3 +170,66 @@ fn an_idle_goal_is_nudged_before_the_run_counts_as_stalled() {
     let mut world = star();
     assert_eq!(world.run(&decide, "hub", 10, |_| {}).unwrap(), "plan");
 }
+
+#[test]
+fn a_message_that_repeats_an_earlier_one_is_rejected() {
+    let line = "Please tell me what you saw in the cafeteria on Monday afternoon";
+    let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+        if t.agent.id == "hub" {
+            return Ok(vec![send("a", line)]);
+        }
+        Ok(vec![send("hub", "I saw Riley push Jordan near the lockers")])
+    };
+    let mut world = star();
+    world.goal = Some("hub".into());
+    world.tick(&decide);
+    world.tick(&decide);
+    world.tick(&decide);
+    let errs = errors(&world);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].1, "hub");
+    assert!(errs[0].2.contains("repeats"));
+}
+
+#[test]
+fn waiting_on_unanswered_mail_from_a_peer_is_rejected() {
+    let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+        if t.agent.id == "hub" {
+            return Ok(vec![send("a", "What happened at lunch?")]);
+        }
+        assert!(!t.can_wait, "a has unanswered mail, so wait is not offered");
+        Ok(vec![Action::Wait])
+    };
+    let mut world = star();
+    world.goal = Some("hub".into());
+    world.tick(&decide);
+    world.tick(&decide);
+    let errs = errors(&world);
+    assert_eq!(errs.len(), 1);
+    assert_eq!(errs[0].1, "a");
+    assert!(errs[0].2.contains("unanswered"));
+}
+
+#[test]
+fn at_the_deadline_the_goal_must_finish_and_may_skip_silent_peers() {
+    // a never answers, so without a deadline the goal could never finish
+    let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+        match t.agent.id.as_str() {
+            "hub" if !t.can_send => {
+                assert_eq!(t.ticks_left, 0);
+                Ok(vec![Action::Finish { content: "best guess".into() }])
+            }
+            "hub" => {
+                assert!(t.waiting_on.contains(&"a".to_string()), "a never answers");
+                let fresh = format!("question number {} about the incident timeline details", t.tick);
+                Ok(t.peers.iter().filter(|p| *p != "a").map(|p| send(p, &fresh)).collect())
+            }
+            "a" => Ok(vec![Action::Wait]),
+            id => Ok(vec![send("hub", &format!("{id} answer {} with new specific details", t.tick))]),
+        }
+    };
+    let mut world = star();
+    world.deadline = 4;
+    assert_eq!(world.run(&decide, "hub", 20, |_| {}).unwrap(), "best guess");
+    assert!(world.steps <= 4, "finished at tick {}", world.steps);
+}

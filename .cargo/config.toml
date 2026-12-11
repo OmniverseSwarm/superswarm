@@ -7,3 +7,11 @@ CUDAHOSTCXX = "/usr/bin/g++-15"
 CUDAARCHS = "86"
 # Rust links position-independent executables; nvcc's objects must be PIC too.
 CUDAFLAGS = "-Xcompiler=-fPIC"
+
+# Apple Silicon: always compile llama.cpp with Apple's own clang (the xcrun shims in /usr/bin,
+# which find the macOS SDK themselves). A Homebrew LLVM on PATH or a stray CXX otherwise gets
+# used for llama-cpp-sys-2's wrapper_common.cpp, which cc builds without an SDK path and fails
+# with "'cstdlib' file not found". cc and CMake read these target-specific names before CC/CXX;
+# they have no effect on other targets.
+CC_aarch64_apple_darwin = "/usr/bin/clang"
+CXX_aarch64_apple_darwin = "/usr/bin/clang++"
