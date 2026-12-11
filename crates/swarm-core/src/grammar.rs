@@ -13,10 +13,16 @@ fn quoted_alternatives(values: impl IntoIterator<Item = impl AsRef<str>>) -> Str
     values.into_iter().map(|v| format!(r#""\"{}\"""#, v.as_ref())).collect::<Vec<_>>().join(" | ")
 }
 
-/// {"action":"send","messages":[{"to":<peer>,"content":"…"}, …]} | {"action":"wait"} | {"action":"finish","result":"…"}
+/// {"action":"send","messages":[{"to":<peer>,"content":"…"}, …]} | {"action":"wait"} |
+/// {"action":"finish","decision":"…","who_does_what":["…"],"input":[{"from":<peer>,"said":"…"}],"disagreement":"…"}
 pub fn decision(peers: &BTreeSet<String>, can_finish: bool, can_wait: bool) -> String {
+    decision_with(peers, true, can_finish, can_wait)
+}
+
+/// `decision`, optionally without `send` (a goal past its deadline may only finish).
+pub fn decision_with(peers: &BTreeSet<String>, can_send: bool, can_finish: bool, can_wait: bool) -> String {
     let mut actions = Vec::new();
-    if !peers.is_empty() {
+    if can_send && !peers.is_empty() {
         actions.push("send");
     }
     if can_wait || actions.is_empty() && !can_finish {
@@ -29,15 +35,24 @@ pub fn decision(peers: &BTreeSet<String>, can_finish: bool, can_wait: bool) -> S
     if actions.contains(&"wait") {
         g += "\nwait ::= \"\\\"wait\\\"\"";
     }
-    if !peers.is_empty() {
+    if actions.contains(&"send") {
         g += r#"
 send ::= "\"send\"" ws "," ws "\"messages\"" ws ":" ws "[" ws msg (ws "," ws msg)* ws "]"
 msg ::= "{" ws "\"to\"" ws ":" ws peer ws "," ws "\"content\"" ws ":" ws string ws "}""#;
+    }
+    if !peers.is_empty() {
         g += &format!("\npeer ::= {}", quoted_alternatives(peers));
     }
     if can_finish {
+        // Structured, so a small model states an actual decision and credits only real input.
         g += r#"
-finish ::= "\"finish\"" ws "," ws "\"result\"" ws ":" ws string"#;
+finish ::= "\"finish\"" ws "," ws "\"decision\"" ws ":" ws string ws "," ws "\"who_does_what\"" ws ":" ws "[" ws step (ws "," ws step){0,5} ws "]" ws "," ws "\"input\"" ws ":" ws "[" ws (input (ws "," ws input)*)? ws "]" ws "," ws "\"disagreement\"" ws ":" ws string"#;
+        g += "\nstep ::= \"{\" ws \"\\\"who\\\"\" ws \":\" ws string ws \",\" ws \"\\\"does\\\"\" ws \":\" ws string ws \"}\"";
+        g += if peers.is_empty() {
+            "\ninput ::= \"{\" ws \"\\\"from\\\"\" ws \":\" ws string ws \",\" ws \"\\\"said\\\"\" ws \":\" ws string ws \"}\""
+        } else {
+            "\ninput ::= \"{\" ws \"\\\"from\\\"\" ws \":\" ws peer ws \",\" ws \"\\\"said\\\"\" ws \":\" ws string ws \"}\""
+        };
     }
     g + COMMON
 }

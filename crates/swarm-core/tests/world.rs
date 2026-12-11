@@ -55,19 +55,14 @@ fn early_finish_is_rejected_with_a_notice_and_the_goal_recovers() {
         if t.agent.id != "hub" {
             return Ok(vec![send("hub", "r")]);
         }
-        let last = t.messages.last().unwrap();
-        if last.sender == "user" {
-            return Ok(vec![send("a", "q")]);
-        }
-        if last.sender == "system" {
-            let h = heard(t);
-            return Ok(t.peers.iter().filter(|p| !h.contains(*p)).map(|p| send(p, "q")).collect());
+        if t.messages.last().unwrap().content.starts_with("You cannot finish") {
+            return Ok(t.peers.iter().map(|p| send(p, "q")).collect());
         }
         Ok(vec![Action::Finish { content: "plan".into() }])
     };
     let mut world = star();
     assert_eq!(world.run(&decide, "hub", 10, |_| {}).unwrap(), "plan");
-    assert_eq!(errors(&world), vec![(3, "hub".into(), "you have not heard from b, c yet".into())]);
+    assert_eq!(errors(&world), vec![(1, "hub".into(), "you have not heard from a, b, c yet".into())]);
 }
 
 #[test]
@@ -75,7 +70,7 @@ fn only_the_goal_may_finish() {
     let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
         assert_eq!(t.can_finish, t.agent.id == "hub");
         if t.agent.id == "hub" {
-            return Ok(vec![send("a", "q")]);
+            return Ok(t.peers.iter().map(|p| send(p, "q")).collect());
         }
         Ok(vec![Action::Finish { content: "mine".into() }])
     };
@@ -176,7 +171,7 @@ fn a_message_that_repeats_an_earlier_one_is_rejected() {
     let line = "Please tell me what you saw in the cafeteria on Monday afternoon";
     let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
         if t.agent.id == "hub" {
-            return Ok(vec![send("a", line)]);
+            return Ok(t.peers.iter().map(|p| send(p, line)).collect());
         }
         Ok(vec![send("hub", "I saw Riley push Jordan near the lockers")])
     };
@@ -195,9 +190,9 @@ fn a_message_that_repeats_an_earlier_one_is_rejected() {
 fn waiting_on_unanswered_mail_from_a_peer_is_rejected() {
     let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
         if t.agent.id == "hub" {
-            return Ok(vec![send("a", "What happened at lunch?")]);
+            return Ok(t.peers.iter().map(|p| send(p, "What happened at lunch?")).collect());
         }
-        assert!(!t.can_wait, "a has unanswered mail, so wait is not offered");
+        assert!(!t.can_wait, "unanswered mail, so wait is not offered");
         Ok(vec![Action::Wait])
     };
     let mut world = star();
@@ -205,9 +200,8 @@ fn waiting_on_unanswered_mail_from_a_peer_is_rejected() {
     world.tick(&decide);
     world.tick(&decide);
     let errs = errors(&world);
-    assert_eq!(errs.len(), 1);
-    assert_eq!(errs[0].1, "a");
-    assert!(errs[0].2.contains("unanswered"));
+    assert_eq!(errs.len(), 3);
+    assert!(errs.iter().all(|e| e.0 == 2 && e.2.contains("unanswered")), "{errs:?}");
 }
 
 #[test]
@@ -232,4 +226,47 @@ fn at_the_deadline_the_goal_must_finish_and_may_skip_silent_peers() {
     world.deadline = 4;
     assert_eq!(world.run(&decide, "hub", 20, |_| {}).unwrap(), "best guess");
     assert!(world.steps <= 4, "finished at tick {}", world.steps);
+}
+
+#[test]
+fn the_goal_must_include_peers_it_has_not_asked_yet() {
+    let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+        if t.agent.id == "hub" {
+            return Ok(vec![send("a", &format!("what do you know, round {}", t.tick))]);
+        }
+        Ok(vec![send("hub", "here is what I know")])
+    };
+    let mut world = star();
+    world.goal = Some("hub".into());
+    world.tick(&decide);
+    let errs = errors(&world);
+    assert_eq!(errs.len(), 1);
+    assert!(errs[0].2.contains("not asked b, c"), "{}", errs[0].2);
+}
+
+/// Messages with no words in common, so none counts as a repeat of another.
+const TOPICS: [&str; 12] = [
+    "zero none nothing empty", "alpha beta gamma delta", "epsilon zeta theta iota", "kappa lambda sigma omega",
+    "north south east west", "red green blue yellow", "apple pear plum cherry", "oak elm ash birch",
+    "iron copper zinc lead", "lion tiger bear wolf", "rain snow hail sleet", "violin cello flute drum",
+];
+
+#[test]
+fn once_everyone_has_answered_the_goal_gets_a_short_follow_up_window() {
+    // the goal never chooses to finish on its own; the window forces it
+    let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+        if t.agent.id == "hub" {
+            if !t.can_send {
+                return Ok(vec![Action::Finish { content: "decided".into() }]);
+            }
+            return Ok(t.peers.iter().map(|p| send(p, TOPICS[t.tick as usize])).collect());
+        }
+        Ok(vec![send("hub", TOPICS[t.tick as usize + 5])])
+    };
+    let mut world = star();
+    assert_eq!(world.run(&decide, "hub", 20, |_| {}).unwrap(), "decided");
+    // everyone answered at tick 2, so the goal must finish by tick 2 + FOLLOW_UP
+    assert_eq!(world.steps, 2 + swarm_core::world::FOLLOW_UP);
+    let notices = world.agent("hub").unwrap().history.iter().filter(|m| m.sender == "system").count();
+    assert_eq!(notices, 2, "one 'everyone has answered' notice and one 'time is up'");
 }

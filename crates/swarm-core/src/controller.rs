@@ -86,7 +86,7 @@ const PLANNER: &str = "You design multi-agent simulations. Read the user's goal 
 - context: only what that agent would plausibly know at the start, quoted or closely paraphrased from the documents. Never invent facts.
 - Keep information where it lives. Leave out other people's private thoughts, events the agent did not witness or hear about, and narrator-only material (summaries of the whole situation, hidden motives, possible outcomes). Agents learn what others know by messaging them; leaking it breaks the simulation. Roles and the prompt must not leak hidden facts either.
 - Cast the actual people or organizations in the documents who make, influence or live with the decision (the officials who vote, the executives who sign, the people affected), each with their own interests. Never invent analysts, researchers, advisors or observers to study or report on the situation unless the documents name them.
-- coordinator: the id of the agent who would realistically be responsible for the goal (a decision maker, not someone the situation happens to). It receives the prompt, consults the others, and finishes with the final result once it has heard from all of them. It must be one of the agents.
+- coordinator: the id of the agent who would realistically be responsible for the goal (whoever has the authority to make the decision the goal asks for, such as a principal, a board, an executive or a committee chair; never the person the decision is about, a victim, a bystander, or a coordinator invented for the purpose). It receives the prompt, consults the others, and finishes with the final result once it has heard from all of them. It must be one of the agents.
 - edges: [sender, receiver] pairs using the ids above, for agents who would talk to each other directly besides the coordinator. The coordinator is always connected to everyone.
 - prompt: the opening message delivered to the coordinator.";
 
@@ -99,7 +99,9 @@ Your starting context:
 {context}
 
 You know only your starting context and what you have been told. Your history shows messages you received and sent.
-Messages are the conversation itself: say what you would say in person. Never propose meetings, calls or times to talk. Every message must add something new (a fact you know, your position, a decision, or a direct question); never repeat or paraphrase a message. When someone writes to you, answer them.
+Messages are the conversation itself: say what you would say in person. Never propose meetings, calls or times to talk.
+Nobody can look anything up, gather data or produce documents, logs or reports: everyone works only from what they already know. Never ask for those. If you are asked something you do not know, say so and give your view anyway.
+Every message must add something new (a fact you know, your position, a decision, or a direct question); never repeat or paraphrase a message. When someone writes to you, answer them.
 Decisions:
 - {\"action\":\"send\",\"messages\":[{\"to\":\"<id>\",\"content\":\"...\"}]} sends one message to each listed agent; message several at once to work in parallel. Only agents in connected_agents can be messaged.{wait}{finish}
 Keep each message under 80 words, specific, and in character.";
@@ -171,7 +173,35 @@ struct Outgoing {
 enum DecisionJson {
     Send { messages: Vec<Outgoing> },
     Wait,
-    Finish { result: String },
+    Finish { decision: String, who_does_what: Vec<Step>, input: Vec<Input>, disagreement: String },
+}
+
+#[derive(Deserialize)]
+struct Step {
+    who: String,
+    does: String,
+}
+
+#[derive(Deserialize)]
+struct Input {
+    from: String,
+    said: String,
+}
+
+/// The goal's structured finish, as the run's result text.
+fn result_text(decision: &str, who_does_what: &[Step], input: &[Input], disagreement: &str) -> String {
+    let mut out = decision.trim().to_owned();
+    let list = |title: &str, items: Vec<String>| {
+        let items: Vec<String> = items.into_iter().filter(|i| !i.trim().is_empty()).map(|i| format!("- {}", i.trim())).collect();
+        if items.is_empty() { String::new() } else { format!("\n\n{title}:\n{}", items.join("\n")) }
+    };
+    out += &list("Who does what", who_does_what.iter().filter(|s| !s.does.trim().is_empty()).map(|s| format!("{}: {}", s.who.trim(), s.does.trim())).collect());
+    out += &list("Input", input.iter().map(|i| format!("{}: {}", i.from, i.said.trim())).collect());
+    let none = ["", "empty", "none", "n/a", "no disagreement", "none."];
+    if !none.contains(&disagreement.trim().to_lowercase().as_str()) {
+        out += &format!("\n\nDisagreement: {}", disagreement.trim());
+    }
+    out
 }
 
 pub struct Controller<'m> {
@@ -211,7 +241,7 @@ impl<'m> Controller<'m> {
         let agent = turn.agent;
         let wait = if turn.can_wait { "\n- {\"action\":\"wait\"} does nothing this turn." } else { "" };
         let finish = if turn.can_finish {
-            "\n- {\"action\":\"finish\",\"result\":\"...\"} ends the simulation with your final result, once every connected agent has reported."
+            "\n- {\"action\":\"finish\",\"decision\":\"...\",\"who_does_what\":[{\"who\":\"...\",\"does\":\"...\"}],\"input\":[{\"from\":\"<id>\",\"said\":\"...\"}],\"disagreement\":\"...\"} ends the simulation with your final decision, once every connected agent has answered (not_heard_from_yet is empty). Finish as soon as you can decide; you need not use every tick. decision: the concrete choice in one or two sentences, never a plan to decide later, gather more information or ask more questions. who_does_what: each concrete step and who takes it. disagreement: empty string if nobody disagreed. input: what each agent actually told you that shaped it (one entry per agent). disagreement: who disagreed and how. Never claim input you did not receive, and never mention the simulation, system notices or rejected decisions."
         } else {
             ""
         };
@@ -232,16 +262,16 @@ impl<'m> Controller<'m> {
         if turn.can_finish {
             state["not_heard_from_yet"] = json!(turn.waiting_on);
         }
-        let none = BTreeSet::new();
-        let peers = if turn.can_send { turn.peers } else { &none };
-        let reply = self.model.complete(&system, &state.to_string(), &grammar::decision(peers, turn.can_finish, turn.can_wait), 700)?;
+        let reply = self.model.complete(&system, &state.to_string(), &grammar::decision_with(turn.peers, turn.can_send, turn.can_finish, turn.can_wait), 700)?;
         let decision: DecisionJson = serde_json::from_str(&reply).map_err(|e| format!("bad decision JSON: {e}"))?;
         Ok(match decision {
             DecisionJson::Send { messages } => {
                 messages.into_iter().map(|m| Action::Send { target: m.to, content: m.content }).collect()
             }
             DecisionJson::Wait => vec![Action::Wait],
-            DecisionJson::Finish { result } => vec![Action::Finish { content: result }],
+            DecisionJson::Finish { decision, who_does_what, input, disagreement } => {
+                vec![Action::Finish { content: result_text(&decision, &who_does_what, &input, &disagreement) }]
+            }
         })
     }
 

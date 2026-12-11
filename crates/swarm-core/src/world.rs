@@ -153,7 +153,10 @@ impl<F: Fn(&Turn<'_>) -> Result<Vec<Action>, String> + Sync> Decide for F {
 const MAX_NUDGES: u32 = 2;
 /// Ticks before the goal must finish, unless the caller sets another.
 pub const DEADLINE: u32 = 12;
-const TIME_UP: &str = "Time is up. This is your last turn: finish now with your final result, based on what you have learned.";
+/// Ticks the goal gets for follow-up questions once every neighbor has answered.
+pub const FOLLOW_UP: u32 = 3;
+const READY: &str = "Everyone you work with has now answered. Ask a last follow-up question only if you truly need it; otherwise finish now with your decision.";
+const TIME_UP: &str = "Time is up. This is your last turn: finish now with your final decision, based only on what you have actually been told.";
 const NUDGE: &str = "Nobody else is doing anything right now, so nothing will reach you by waiting. \
 Ask a follow-up question, or finish with your final result.";
 
@@ -230,6 +233,20 @@ impl World {
         if self.past_deadline(agent) && !matches!(actions, [Action::Finish { .. }]) {
             return invalid("time is up, so you can only finish");
         }
+        if self.goal.as_deref() == Some(agent.id.as_str()) && actions.iter().any(|a| matches!(a, Action::Send { .. })) {
+            // The goal decides for everyone, so it must consult everyone: a send must include
+            // each neighbor it has neither heard from nor written to yet.
+            let targets: BTreeSet<&str> =
+                actions.iter().filter_map(|a| if let Action::Send { target, .. } = a { Some(target.as_str()) } else { None }).collect();
+            let unasked: Vec<String> = self
+                .silent(agent)
+                .into_iter()
+                .filter(|p| !targets.contains(p.as_str()) && !agent.history.iter().any(|m| m.sender == agent.id && &m.receiver == p))
+                .collect();
+            if !unasked.is_empty() {
+                return Err(Rejection::Invalid(format!("you have not asked {} yet; include them in your messages", unasked.join(", "))));
+            }
+        }
         if actions.len() > 1 {
             if actions.iter().any(|a| !matches!(a, Action::Send { .. })) {
                 return invalid("only sends can be combined");
@@ -252,8 +269,12 @@ impl World {
                     if content.trim().is_empty() {
                         return invalid("empty message");
                     }
-                    if agent.history.iter().chain(agent.inbox.iter()).any(|m| repeats(content, &m.content)) {
-                        return invalid("your message repeats an earlier one; say something new: a fact you know, your position, a decision, or a direct question");
+                    if let Some(earlier) = agent.history.iter().chain(agent.inbox.iter()).find(|m| repeats(content, &m.content)) {
+                        let quote: String = earlier.content.chars().take(80).collect();
+                        return Err(Rejection::Invalid(format!(
+                            "your message to {target} repeats \"{quote}…\"; say something new (a fact you know, your position, a decision, or a direct question){}",
+                            if self.goal.as_deref() == Some(agent.id.as_str()) { ", or finish if you can decide" } else { "" }
+                        )));
                     }
                 }
                 Action::Wait => {
@@ -408,6 +429,7 @@ impl World {
     ) -> Result<String, RunError> {
         self.goal = Some(goal.into());
         let mut nudges = 0;
+        let mut ready = false;
         for _ in 0..max_ticks {
             if let Some(result) = self.results.get(goal) {
                 return Ok(result.clone());
@@ -426,6 +448,14 @@ impl World {
             }
             self.tick(decide);
             after_tick(self);
+            // Once the goal has heard from everyone, give it a short window to wrap up.
+            if !ready && self.agent(goal).is_some_and(|a| !a.done && self.silent(a).is_empty()) {
+                ready = true;
+                self.deadline = self.deadline.min(self.steps + FOLLOW_UP);
+                if self.steps + 1 < self.deadline {
+                    self.deliver(Message { sender: "system".into(), receiver: goal.into(), content: READY.into() });
+                }
+            }
         }
         self.results.get(goal).cloned().ok_or(RunError::TickLimit)
     }

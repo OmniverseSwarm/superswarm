@@ -35,13 +35,13 @@ impl Model for Fake {
             return Ok(json!({"happened": format!("Tick {tick} happened."), "situation": format!("State after tick {tick}.")}).to_string());
         }
         let state: Value = serde_json::from_str(user).unwrap();
-        let last = state["new_messages"].as_array().unwrap().last().unwrap().clone();
+        let last = state["new_messages"].as_array().unwrap().iter().filter(|m| m["sender"] != "system").last().unwrap().clone();
         Ok(if system.starts_with("You are surveyor") {
             json!({"action": "send", "messages": [{"to": "warden", "content": "Cracks in two piers."}]})
         } else if last["sender"] == "user" {
             json!({"action": "send", "messages": [{"to": "surveyor", "content": "Inspect the piers."}]})
         } else {
-            json!({"action": "finish", "result": format!("Keep it closed: {}", last["content"].as_str().unwrap())})
+            json!({"action": "finish", "decision": format!("Keep it closed: {}", last["content"].as_str().unwrap()), "who_does_what": [], "input": [], "disagreement": ""})
         }
         .to_string())
     }
