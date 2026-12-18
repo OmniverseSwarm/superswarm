@@ -58,6 +58,10 @@ pub struct Agent {
     pub inbox: VecDeque<Message>,
     pub history: Vec<Message>,
     pub done: bool,
+    /// Leading inbox messages already logged as received: mail kept for a retry is not logged twice.
+    announced: usize,
+    /// Turns in a row that were rejected or failed; past `MAX_RETRIES` the mail is let go.
+    failures: u32,
 }
 
 impl Agent {
@@ -70,6 +74,8 @@ impl Agent {
             inbox: VecDeque::new(),
             history: Vec::new(),
             done: false,
+            announced: 0,
+            failures: 0,
         }
     }
 }
@@ -151,6 +157,8 @@ impl<F: Fn(&Turn<'_>) -> Result<Vec<Action>, String> + Sync> Decide for F {
 }
 
 const MAX_NUDGES: u32 = 2;
+/// Times an agent retries a turn with the same unanswered mail before it is filed unanswered.
+const MAX_RETRIES: u32 = 1;
 /// Ticks before the goal must finish, unless the caller sets another.
 pub const DEADLINE: u32 = 12;
 /// Ticks the goal gets for follow-up questions once every neighbor has answered.
@@ -225,6 +233,19 @@ impl World {
         agent.inbox.iter().any(|m| self.index.contains_key(&m.sender))
     }
 
+    /// The earlier message `content` repeats, if any.
+    fn repeat_of<'a>(agent: &'a Agent, content: &str) -> Option<&'a Message> {
+        agent.history.iter().chain(agent.inbox.iter()).filter(|m| m.sender != "system").find(|m| repeats(content, &m.content))
+    }
+
+    fn repeat_notice(&self, agent: &Agent, target: &str, earlier: &Message) -> String {
+        let quote: String = earlier.content.chars().take(80).collect();
+        format!(
+            "your message to {target} repeats \"{quote}…\"; say something new (a fact you know, your position, a decision, or a direct question){}",
+            if self.goal.as_deref() == Some(agent.id.as_str()) { ", or finish if you can decide" } else { "" }
+        )
+    }
+
     fn validate(&self, agent: &Agent, actions: &[Action]) -> Result<(), Rejection> {
         let invalid = |why: &str| Err(Rejection::Invalid(why.into()));
         if actions.is_empty() {
@@ -269,12 +290,8 @@ impl World {
                     if content.trim().is_empty() {
                         return invalid("empty message");
                     }
-                    if let Some(earlier) = agent.history.iter().chain(agent.inbox.iter()).find(|m| repeats(content, &m.content)) {
-                        let quote: String = earlier.content.chars().take(80).collect();
-                        return Err(Rejection::Invalid(format!(
-                            "your message to {target} repeats \"{quote}…\"; say something new (a fact you know, your position, a decision, or a direct question){}",
-                            if self.goal.as_deref() == Some(agent.id.as_str()) { ", or finish if you can decide" } else { "" }
-                        )));
+                    if let Some(earlier) = Self::repeat_of(agent, content) {
+                        return Err(Rejection::Invalid(self.repeat_notice(agent, target, earlier)));
                     }
                 }
                 Action::Wait => {
@@ -301,13 +318,28 @@ impl World {
         Ok(())
     }
 
-    fn reject(&mut self, i: usize, messages: Vec<Message>, kind: &str, why: String, notice: Option<String>) {
+    /// Turn down a whole turn. The agent keeps its unanswered mail (minus old system notices,
+    /// which it has now seen) so it answers it on the retry instead of losing it, and gets
+    /// `notice` after it. An agent that keeps failing has its mail filed unanswered instead,
+    /// so one broken agent cannot hold the run.
+    fn reject(&mut self, i: usize, messages: Vec<Message>, kind: &str, why: String, notice: String) {
         let agent = &mut self.agents[i];
         log::warn!("agent {} {kind}: {why}", agent.id);
         self.events.push(Event { tick: self.steps, agent: agent.id.clone(), kind: EventKind::Error, peer: Some(kind.into()), content: why });
-        agent.inbox.clear();
-        agent.history.extend(messages);
-        if let Some(notice) = notice {
+        agent.failures += 1;
+        let giving_up = agent.failures > MAX_RETRIES;
+        let (keep, seen): (Vec<Message>, Vec<Message>) = if giving_up {
+            agent.failures = 0;
+            (Vec::new(), messages)
+        } else {
+            messages.into_iter().partition(|m| m.sender != "system")
+        };
+        agent.history.extend(seen.into_iter().filter(|m| m.sender != "system"));
+        agent.announced = keep.len();
+        agent.inbox = keep.into();
+        // A model that cannot produce a decision is left idle once it gives up, not re-prompted
+        // every tick; a rejected decision is always explained, since the agent can fix it.
+        if !(giving_up && kind == "DecisionError") {
             agent.inbox.push_back(Message { sender: "system".into(), receiver: agent.id.clone(), content: notice });
         }
     }
@@ -323,7 +355,7 @@ impl World {
             .map(|(i, a)| (i, a.inbox.iter().cloned().collect()))
             .collect();
         for (i, messages) in &active {
-            for m in messages {
+            for m in &messages[self.agents[*i].announced.min(messages.len())..] {
                 self.events.push(Event {
                     tick: self.steps,
                     agent: self.agents[*i].id.clone(),
@@ -362,26 +394,60 @@ impl World {
         let mut staged = Vec::new();
         for ((i, messages), outcome) in active.into_iter().zip(outcomes) {
             match outcome {
-                Err(why) => self.reject(i, messages, "DecisionError", why, None),
-                Ok(actions) => match self.validate(&self.agents[i], &actions) {
-                    Err(Rejection::NotReady(why)) => {
-                        let notice = format!("You cannot finish yet: {why}.");
-                        self.reject(i, messages, "NotReady", why, Some(notice));
+                Err(why) => {
+                    self.reject(i, messages, "DecisionError", why, "Your last reply could not be used, so nothing was sent. Decide again.".into())
+                }
+                Ok(mut actions) => {
+                    // A repeated message among fresh ones is dropped alone, so the others still go out.
+                    let mut dropped = Vec::new();
+                    if actions.len() > 1 {
+                        let agent = &self.agents[i];
+                        let (keep, cut): (Vec<Action>, Vec<Action>) = actions.into_iter().partition(|a| match a {
+                            Action::Send { content, .. } => Self::repeat_of(agent, content).is_none(),
+                            _ => true,
+                        });
+                        if keep.is_empty() {
+                            actions = cut; // all repeats: rejected whole below
+                        } else {
+                            dropped = cut
+                                .iter()
+                                .filter_map(|a| match a {
+                                    Action::Send { target, content } => Some(self.repeat_notice(agent, target, Self::repeat_of(agent, content)?)),
+                                    _ => None,
+                                })
+                                .collect();
+                            actions = keep;
+                        }
                     }
-                    Err(Rejection::Invalid(why)) => {
-                        let notice = format!("Your last decision was rejected, so nothing was sent: {why}. Decide again.");
-                        self.reject(i, messages, "Invalid", why, Some(notice));
+                    match self.validate(&self.agents[i], &actions) {
+                        Err(Rejection::NotReady(why)) => {
+                            let notice = format!("You cannot finish yet: {why}.");
+                            self.reject(i, messages, "NotReady", why, notice);
+                        }
+                        Err(Rejection::Invalid(why)) => {
+                            let notice = format!("Your last decision was rejected, so nothing was sent: {why}. Decide again.");
+                            self.reject(i, messages, "Invalid", why, notice);
+                        }
+                        Ok(()) => staged.push((i, messages, actions, dropped)),
                     }
-                    Ok(()) => staged.push((i, messages, actions)),
-                },
+                }
             }
         }
 
         let mut outgoing = Vec::new();
-        for (i, messages, actions) in staged {
+        let mut notices = Vec::new();
+        for (i, messages, actions, dropped) in staged {
             let id = self.agents[i].id.clone();
-            self.agents[i].inbox.clear();
-            self.agents[i].history.extend(messages);
+            let agent = &mut self.agents[i];
+            agent.inbox.clear();
+            agent.announced = 0;
+            agent.failures = 0;
+            // System notices have been read; kept in history they would crowd out the conversation.
+            agent.history.extend(messages.into_iter().filter(|m| m.sender != "system"));
+            for why in dropped {
+                self.events.push(Event { tick: self.steps, agent: id.clone(), kind: EventKind::Error, peer: Some("Invalid".into()), content: why.clone() });
+                notices.push(Message { sender: "system".into(), receiver: id.clone(), content: format!("Not sent: {why}.") });
+            }
             for action in actions {
                 let (kind, peer, content) = match &action {
                     Action::Send { target, content } => (EventKind::Send, Some(target.clone()), content.clone()),
@@ -416,6 +482,9 @@ impl World {
                 continue;
             }
             self.deliver(message);
+        }
+        for notice in notices {
+            self.deliver(notice);
         }
     }
 

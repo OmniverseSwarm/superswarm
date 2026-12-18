@@ -80,6 +80,43 @@ fn agent(s: &State, p: &Palette) -> El {
     c.child(list)
 }
 
+/// The result text laid out: the decision, then each titled list (see `swarm_core::controller`)
+/// as rows led by the agent's color and name, so who said or does what reads at a glance.
+fn result(text_: &str, agents: &[String], p: &Palette) -> El {
+    use swarm_core::controller::{DISSENT, HEARD, NEXT_STEPS};
+    let mut blocks = text_.split("\n\n");
+    let mut c = col().gap(14.0).child(text(blocks.next().unwrap_or_default().to_owned()).font(type_::TITLE).color(p.text).wrap());
+    for (b, block) in blocks.enumerate() {
+        let (title, body) = block.split_once(':').unwrap_or(("", block));
+        if ![NEXT_STEPS, HEARD, DISSENT].contains(&title) {
+            c = c.child(text(block.to_owned()).font(type_::BODY).color(p.text).wrap());
+            continue;
+        }
+        let mut list = col().key(format!("result-{b}")).gap(6.0).child(section(p, title));
+        if title == DISSENT {
+            list = list.child(text(body.trim().to_owned()).font(type_::BODY).color(p.text).wrap());
+        }
+        for (i, line) in body.lines().filter_map(|l| l.strip_prefix("- ")).enumerate() {
+            let (who, what) = match line.split_once(": ") {
+                Some((who, what)) if who.len() <= 32 => (Some(who), what),
+                _ => (None, line),
+            };
+            let mut r = row().key(format!("r-{i}")).gap(8.0).items_start();
+            r = match who {
+                Some(w) if agents.iter().any(|a| a == w) => r.child(el().mt(5.0).child(dot(p.agent(w), 7.0))),
+                _ => r.child(el().w(7.0)),
+            };
+            let mut line_ = col().gap(1.0).grow(1.0).min_w(0.0);
+            if let Some(w) = who {
+                line_ = line_.child(text(w.to_owned()).font(type_::LABEL).color(p.text_secondary));
+            }
+            list = list.child(r.child(line_.child(text(what.to_owned()).font(type_::BODY).color(p.text).wrap())));
+        }
+        c = c.child(list);
+    }
+    c
+}
+
 fn outcome(s: &State, p: &Palette) -> Option<El> {
     let run = s.run.as_ref()?;
     match run.status {
@@ -87,7 +124,7 @@ fn outcome(s: &State, p: &Palette) -> Option<El> {
             col().key("result").padding(12.0).gap(6.0).radius(8.0).fill(crate::style::rgb(0x16A34A).alpha(0.10))
                 .border(1.0, crate::style::rgb(0x16A34A).alpha(0.4))
                 .child(section(p, "Result"))
-                .child(text(run.result.clone().unwrap_or_default()).font(type_::BODY).color(p.text).wrap()),
+                .child(result(run.result.as_deref().unwrap_or_default(), &run.project.as_ref().map_or_else(Vec::new, |p| p.agents.iter().map(|a| a.id.clone()).collect()), p)),
         ),
         Status::Failed => Some(
             col().key("error").padding(12.0).gap(6.0).radius(8.0).fill(p.error.alpha(0.10)).border(1.0, p.error.alpha(0.4))

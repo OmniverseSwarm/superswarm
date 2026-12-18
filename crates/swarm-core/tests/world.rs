@@ -77,8 +77,9 @@ fn only_the_goal_may_finish() {
     let mut world = star();
     let _ = world.run(&decide, "hub", 2, |_| {});
     assert_eq!(errors(&world)[0].2, "only hub can finish; report to it or wait instead");
-    // and it hears why on its next turn
-    assert_eq!(world.agent("a").unwrap().inbox[0].sender, "system");
+    // and it hears why on its next turn, with the hub's question still there to answer
+    let inbox: Vec<&str> = world.agent("a").unwrap().inbox.iter().map(|m| m.sender.as_str()).collect();
+    assert_eq!(inbox, ["hub", "system"]);
 }
 
 #[test]
@@ -141,12 +142,15 @@ fn events_stay_in_agent_order_whatever_finishes_first() {
 
 #[test]
 fn a_failing_decision_is_logged_and_the_run_stalls_cleanly() {
-    // the goal fails on the prompt and on both nudges
+    // the goal fails on the prompt and on both nudges, retrying each once before giving up
     let decide = |_: &Turn<'_>| -> Result<Vec<Action>, String> { Err("model offline".into()) };
     let mut world = star();
-    let err = world.run(&decide, "hub", 5, |_| {}).unwrap_err();
+    let err = world.run(&decide, "hub", 20, |_| {}).unwrap_err();
     assert_eq!(err.to_string(), "stalled without a result");
-    assert_eq!(errors(&world).iter().map(|e| e.0).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(errors(&world).iter().map(|e| e.0).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6]);
+    // the prompt is logged as received once, not again on the retry
+    let prompts = world.events.iter().filter(|e| e.kind == EventKind::Receive && e.peer.as_deref() == Some("user")).count();
+    assert_eq!(prompts, 1);
 }
 
 #[test]
@@ -267,6 +271,56 @@ fn once_everyone_has_answered_the_goal_gets_a_short_follow_up_window() {
     assert_eq!(world.run(&decide, "hub", 20, |_| {}).unwrap(), "decided");
     // everyone answered at tick 2, so the goal must finish by tick 2 + FOLLOW_UP
     assert_eq!(world.steps, 2 + swarm_core::world::FOLLOW_UP);
-    let notices = world.agent("hub").unwrap().history.iter().filter(|m| m.sender == "system").count();
+    let notices = world.events.iter().filter(|e| e.agent == "hub" && e.kind == EventKind::Receive && e.peer.as_deref() == Some("system")).count();
     assert_eq!(notices, 2, "one 'everyone has answered' notice and one 'time is up'");
+    // read notices are not kept in history, where they would crowd out the conversation
+    assert!(world.agent("hub").unwrap().history.iter().all(|m| m.sender != "system"));
+}
+
+#[test]
+fn a_rejected_turn_keeps_the_unanswered_mail_for_the_retry() {
+    // a answers hub with an invalid wait-and-send combo first, then properly
+    let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+        if t.agent.id == "hub" {
+            return Ok(if t.tick == 1 { t.peers.iter().map(|p| send(p, "What happened at lunch?")).collect() } else { vec![Action::Wait] });
+        }
+        if t.agent.id == "a" && t.messages.last().unwrap().sender != "system" {
+            return Ok(vec![send("hub", "x"), Action::Wait]);
+        }
+        assert!(t.messages.iter().any(|m| m.sender == "hub"), "{} lost the question it must answer", t.agent.id);
+        Ok(vec![send("hub", &format!("{} saw nothing", t.agent.id))])
+    };
+    let mut world = star();
+    world.goal = Some("hub".into());
+    for _ in 0..3 {
+        world.tick(&decide);
+    }
+    assert_eq!(errors(&world).iter().filter(|e| e.1 == "a").count(), 1);
+    let replies = world.agent("hub").unwrap().inbox.iter().chain(&world.agent("hub").unwrap().history).filter(|m| m.sender == "a").count();
+    assert_eq!(replies, 1, "a answered on its retry");
+}
+
+#[test]
+fn one_repeated_message_is_dropped_and_the_rest_are_sent() {
+    let line = "Please tell me what you saw in the cafeteria on Monday afternoon";
+    let decide = |t: &Turn<'_>| -> Result<Vec<Action>, String> {
+        if t.agent.id == "hub" {
+            return Ok(match t.tick {
+                1 => t.peers.iter().map(|p| send(p, line)).collect(),
+                3 => vec![send("a", line), send("b", "Did anyone film the fight near the lockers yesterday")],
+                _ => vec![Action::Wait],
+            });
+        }
+        Ok(vec![send("hub", &format!("{} has nothing more", t.agent.id))])
+    };
+    let mut world = star();
+    world.goal = Some("hub".into());
+    for _ in 0..3 {
+        world.tick(&decide);
+    }
+    let errs = errors(&world);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].2.contains("to a repeats"));
+    assert!(world.agent("b").unwrap().inbox.iter().any(|m| m.content.contains("film")), "the fresh message still went out");
+    assert!(world.agent("hub").unwrap().inbox.iter().any(|m| m.sender == "system" && m.content.starts_with("Not sent")));
 }

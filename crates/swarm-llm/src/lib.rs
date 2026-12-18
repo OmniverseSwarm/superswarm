@@ -38,9 +38,9 @@ const N_BATCH: usize = 2_048;
 /// Longest prompt one request may have, leaving room for its reply.
 const MAX_PROMPT: usize = 15_360;
 /// Sampling: Gemma's own top_k 64 and top_p 0.95, a little cooler than its temperature of 1.0.
-const TOP_K: usize = 64;
-const TOP_P: f32 = 0.95;
-const TEMPERATURE: f32 = 0.7;
+pub const TOP_K: usize = 64;
+pub const TOP_P: f32 = 0.95;
+pub const TEMPERATURE: f32 = 0.7;
 
 /// Running totals for every model call in this process, for benchmarks and profiling.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

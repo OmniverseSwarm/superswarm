@@ -4,6 +4,7 @@
 pub mod controller;
 pub mod grammar;
 pub mod project;
+pub mod transcript;
 pub mod world;
 
 pub use controller::{Controller, Entry, Model, Mood, RunView, Sentiment, Status, TickSummary};

@@ -67,6 +67,8 @@ pub struct State {
     pub pan: f32,
     pub track_w: Cell<f32>,
     pub drag_button: PointerButton,
+    /// Where the last export went, or why it failed.
+    pub exported: Option<String>,
 }
 
 impl State {
@@ -93,6 +95,7 @@ impl State {
             pan: 0.0,
             track_w: Cell::new(700.0),
             drag_button: PointerButton::Primary,
+            exported: None,
         }
     }
 
@@ -148,10 +151,38 @@ impl State {
         }
         self.started = true;
         self.notice = None;
+        self.exported = None;
         self.run = None;
         self.nodes.clear();
         self.selected = None;
         (self.pos, self.playing, self.follow, self.pan) = (0.0, true, true, 0.0);
+    }
+
+    /// Write the run to `transcripts/<unix time>-<name>.md` and `.json`, to compare runs later.
+    pub fn export(&mut self) {
+        self.export_to(&PathBuf::from("transcripts"));
+    }
+
+    fn export_to(&mut self, dir: &std::path::Path) {
+        let Some(run) = &self.run else { return };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let name = run.project.as_ref().map_or(run.goal.as_str(), |p| p.name.as_str());
+        let slug: String = name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(6).collect::<Vec<_>>().join("-");
+        let meta = [
+            ("Model", engine::MODEL_FILE.to_owned()),
+            ("Sampling", format!("temperature {}, top_k {}, top_p {}, unseeded", swarm_llm::TEMPERATURE, swarm_llm::TOP_K, swarm_llm::TOP_P)),
+            ("Exported", format!("unix {now}")),
+        ];
+        let base = dir.join(format!("{now}-{}", if slug.is_empty() { "run" } else { &slug }));
+        let write = || -> std::io::Result<()> {
+            std::fs::create_dir_all(dir)?;
+            std::fs::write(base.with_extension("md"), swarm_core::transcript::markdown(run, &meta))?;
+            std::fs::write(base.with_extension("json"), serde_json::to_string_pretty(&swarm_core::transcript::json(run, &meta))?)
+        };
+        self.exported = Some(match write() {
+            Ok(()) => format!("Saved {}.md and .json", base.display()),
+            Err(e) => format!("Export failed: {e}"),
+        });
     }
 
     pub fn download_model(&mut self) {
@@ -205,7 +236,7 @@ fn header(s: &State, p: &Palette) -> El {
     };
     let thinking = run.map_or_else(String::new, |r| {
         if r.thinking.is_empty() {
-            String::new()
+            s.exported.clone().unwrap_or_default()
         } else {
             let names: Vec<&str> = r.thinking.iter().map(String::as_str).collect();
             format!("{} thinking…", names.join(", "))
@@ -246,6 +277,7 @@ fn header(s: &State, p: &Palette) -> El {
             s.follow = true;
             s.playing = true;
         }))
+        .child(button(p, "export", "Export", run.is_some_and(|r| r.ticks > 0), |s: &mut State| s.export()))
         .child(button(p, "new", "New run", !live, |s: &mut State| {
             s.started = false;
             s.run = None;
@@ -347,10 +379,29 @@ fn setup_engine(s: &mut State, wake: rune::Waker) {
 fn main() {
     rune::run(AppSpec::<State> {
         min_size: Some((960.0, 640.0)),
-        scenes: &[("demo", demo::load), ("setup", demo::setup_scene), ("missing", demo::missing_scene), ("download", demo::download_scene)],
+        scenes: &[("demo", demo::load), ("result", demo::result_scene), ("setup", demo::setup_scene), ("missing", demo::missing_scene), ("download", demo::download_scene)],
         setup: Some(setup_engine),
         poll: Some(poll),
         on_key: Some(on_key),
         ..AppSpec::new("SuperSwarm", (1440.0, 900.0), init, view)
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn export_writes_a_readable_and_a_machine_transcript() {
+        let dir = std::env::temp_dir().join(format!("superswarm-export-{}", std::process::id()));
+        let mut s = super::State::new();
+        super::demo::load(&mut s);
+        s.export_to(&dir);
+        assert!(s.exported.as_deref().unwrap().starts_with("Saved"), "{:?}", s.exported);
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+        let md = std::fs::read_to_string(files.iter().find(|p| p.extension().unwrap() == "md").unwrap()).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(files.iter().find(|p| p.extension().unwrap() == "json").unwrap()).unwrap()).unwrap();
+        assert!(md.starts_with("# Bullying response at Westfield"));
+        assert!(md.contains("### Tick 4"));
+        assert_eq!(json["run"]["ticks"], 4);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

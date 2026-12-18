@@ -60,6 +60,7 @@ fn model_line(s: &State, p: &Palette) -> El {
 
 pub fn view(s: &State, p: &Palette) -> El {
     let goal = text_input(&s.goal, type_::BODY)
+        .color(p.text) // rune's input text defaults to white, unreadable on the light theme
         .key("goal")
         .on_edit(|s: &mut State| &mut s.goal)
         .on_submit(|s: &mut State, _| s.start_run())

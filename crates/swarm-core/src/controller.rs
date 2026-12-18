@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::grammar;
 use crate::project::{AgentSpec, Project};
-use crate::world::{Action, Event, EventKind, Turn, World};
+use crate::world::{Action, Event, EventKind, Message, Turn, World, repeats};
 
 pub const MAX_DOCUMENT_CHARS: usize = 24_000; // the planner's share of a 16k-token context
 /// A safety stop; the goal must finish by the world's deadline (12 ticks) well before this.
@@ -102,6 +102,7 @@ You know only your starting context and what you have been told. Your history sh
 Messages are the conversation itself: say what you would say in person. Never propose meetings, calls or times to talk.
 Nobody can look anything up, gather data or produce documents, logs or reports: everyone works only from what they already know. Never ask for those. If you are asked something you do not know, say so and give your view anyway.
 Every message must add something new (a fact you know, your position, a decision, or a direct question); never repeat or paraphrase a message. When someone writes to you, answer them.
+Others know only their own context, not yours: when you raise something (an incident, a note, a decision), say plainly what it is and the key facts, never just \"this\" or \"it\".
 Decisions:
 - {\"action\":\"send\",\"messages\":[{\"to\":\"<id>\",\"content\":\"...\"}]} sends one message to each listed agent; message several at once to work in parallel. Only agents in connected_agents can be messaged.{wait}{finish}
 Keep each message under 80 words, specific, and in character.";
@@ -188,18 +189,92 @@ struct Input {
     said: String,
 }
 
-/// The goal's structured finish, as the run's result text.
-fn result_text(decision: &str, who_does_what: &[Step], input: &[Input], disagreement: &str) -> String {
-    let mut out = decision.trim().to_owned();
+/// Section titles of the result text; the UI splits the text on them.
+pub const NEXT_STEPS: &str = "Next steps";
+pub const HEARD: &str = "What shaped it";
+pub const DISSENT: &str = "Dissent";
+/// Longest quoted input, in characters, before it is cut at a sentence or word.
+const MAX_SAID_CHARS: usize = 180;
+
+/// Collapse whitespace and cut `text` to about `max` characters, at a sentence end if one is
+/// near, else at a word, with an ellipsis.
+fn clip(text: &str, max: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= max {
+        return text;
+    }
+    let head = truncate(&text, max);
+    if let Some(end) = head.rfind(['.', '!', '?']).filter(|&i| i >= max / 2) {
+        return head[..=end].to_owned();
+    }
+    let cut = head.rfind(' ').unwrap_or(head.len());
+    format!("{}…", head[..cut].trim_end_matches([',', ';', ':', ' ']))
+}
+
+/// Words shared over all words, for telling whose message a quote came from.
+fn overlap(a: &str, b: &str) -> f32 {
+    let w = |t: &str| t.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2).map(str::to_lowercase).collect::<BTreeSet<_>>();
+    let (a, b) = (w(a), w(b));
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    a.intersection(&b).count() as f32 / a.len().min(b.len()) as f32
+}
+
+/// A "disagreement" that only says there was none ("", "none", "empty string", "Nobody disagreed.").
+fn no_dissent(text: &str) -> bool {
+    let t = text.trim().trim_matches(['"', '\'', '.', ' ']).to_lowercase();
+    t.is_empty()
+        || ["none", "n/a", "na", "null", "empty", "empty string", "no disagreement", "no disagreements", "no one", "nobody"].contains(&t.as_str())
+        || ["nobody disagreed", "no one disagreed", "no one has disagreed", "nobody has disagreed", "there was no disagreement", "there were no disagreements", "everyone agreed", "all agreed"]
+            .iter()
+            .any(|p| t.starts_with(p))
+}
+
+/// A step about the conversation itself ("send a message to all connected agents"), not the world.
+fn meta_step(does: &str) -> bool {
+    let d = does.to_lowercase();
+    ["connected agent", "the simulation", "all agents", "the swarm", "system notice"].iter().any(|p| d.contains(p))
+        || (d.starts_with("send a message") || d.starts_with("message ")) && (d.contains("everyone") || d.contains("all "))
+}
+
+/// The goal's structured finish, as the run's result text: the decision, then titled lists.
+/// `me` is the goal and `heard` what others actually sent it, so credited input is checked
+/// against real messages: one entry per agent, only agents that spoke, nothing repeated, and
+/// no quote that plainly came from someone else.
+fn result_text(me: &str, heard: &[&Message], decision: &str, who_does_what: &[Step], input: &[Input], disagreement: &str) -> String {
+    let mut out = clip(decision, usize::MAX);
     let list = |title: &str, items: Vec<String>| {
-        let items: Vec<String> = items.into_iter().filter(|i| !i.trim().is_empty()).map(|i| format!("- {}", i.trim())).collect();
-        if items.is_empty() { String::new() } else { format!("\n\n{title}:\n{}", items.join("\n")) }
+        if items.is_empty() { String::new() } else { format!("\n\n{title}:\n{}", items.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("\n")) }
     };
-    out += &list("Who does what", who_does_what.iter().filter(|s| !s.does.trim().is_empty()).map(|s| format!("{}: {}", s.who.trim(), s.does.trim())).collect());
-    out += &list("Input", input.iter().map(|i| format!("{}: {}", i.from, i.said.trim())).collect());
-    let none = ["", "empty", "none", "n/a", "no disagreement", "none."];
-    if !none.contains(&disagreement.trim().to_lowercase().as_str()) {
-        out += &format!("\n\nDisagreement: {}", disagreement.trim());
+
+    let mut steps: Vec<String> = Vec::new();
+    for s in who_does_what {
+        let (who, does) = (s.who.trim(), clip(&s.does, MAX_SAID_CHARS));
+        if does.is_empty() || meta_step(&does) || steps.iter().any(|t| repeats(t, &does)) {
+            continue;
+        }
+        steps.push(if who.is_empty() { does } else { format!("{who}: {does}") });
+    }
+    out += &list(NEXT_STEPS, steps);
+
+    let mut seen: Vec<(&str, String)> = Vec::new();
+    for i in input {
+        let from = i.from.trim();
+        let said = clip(i.said.trim().trim_matches('"'), MAX_SAID_CHARS);
+        let theirs: Vec<&str> = heard.iter().filter(|m| m.sender == from).map(|m| m.content.as_str()).collect();
+        let fit = |msgs: &[&str]| msgs.iter().map(|m| overlap(&said, m)).fold(0.0, f32::max);
+        let others: Vec<&str> = heard.iter().filter(|m| m.sender != from).map(|m| m.content.as_str()).collect();
+        let misattributed = fit(&others) >= 0.6 && fit(&others) > fit(&theirs);
+        if said.is_empty() || from == me || theirs.is_empty() || misattributed || seen.iter().any(|(f, s)| *f == from || repeats(s, &said)) {
+            continue;
+        }
+        seen.push((from, said));
+    }
+    out += &list(HEARD, seen.into_iter().map(|(f, s)| format!("{f}: {s}")).collect());
+
+    if !no_dissent(disagreement) {
+        out += &format!("\n\n{DISSENT}: {}", clip(disagreement, 400));
     }
     out
 }
@@ -241,7 +316,7 @@ impl<'m> Controller<'m> {
         let agent = turn.agent;
         let wait = if turn.can_wait { "\n- {\"action\":\"wait\"} does nothing this turn." } else { "" };
         let finish = if turn.can_finish {
-            "\n- {\"action\":\"finish\",\"decision\":\"...\",\"who_does_what\":[{\"who\":\"...\",\"does\":\"...\"}],\"input\":[{\"from\":\"<id>\",\"said\":\"...\"}],\"disagreement\":\"...\"} ends the simulation with your final decision, once every connected agent has answered (not_heard_from_yet is empty). Finish as soon as you can decide; you need not use every tick. decision: the concrete choice in one or two sentences, never a plan to decide later, gather more information or ask more questions. who_does_what: each concrete step and who takes it. disagreement: empty string if nobody disagreed. input: what each agent actually told you that shaped it (one entry per agent). disagreement: who disagreed and how. Never claim input you did not receive, and never mention the simulation, system notices or rejected decisions."
+            "\n- {\"action\":\"finish\",\"decision\":\"...\",\"who_does_what\":[{\"who\":\"...\",\"does\":\"...\"}],\"input\":[{\"from\":\"<id>\",\"said\":\"...\"}],\"disagreement\":\"...\"} ends the simulation with your final decision, once every connected agent has answered (not_heard_from_yet is empty). Finish as soon as you can decide; you need not use every tick. decision: the concrete choice in one or two plain sentences, never a plan to decide later, gather more information or ask more questions. who_does_what: the real-world steps that carry the decision out and who takes each (not messages in this conversation). input: at most one entry per agent who messaged you, a short paraphrase (under 25 words) of the point they made that shaped the decision; credit each point only to the agent who actually said it. disagreement: who disagreed and how, in one sentence, or \"\" if nobody did. Never claim input you did not receive, and never mention the simulation, system notices or rejected decisions."
         } else {
             ""
         };
@@ -270,7 +345,10 @@ impl<'m> Controller<'m> {
             }
             DecisionJson::Wait => vec![Action::Wait],
             DecisionJson::Finish { decision, who_does_what, input, disagreement } => {
-                vec![Action::Finish { content: result_text(&decision, &who_does_what, &input, &disagreement) }]
+                let heard: Vec<&Message> = (agent.history.iter().chain(turn.messages))
+                    .filter(|m| m.receiver == agent.id && turn.peers.contains(&m.sender))
+                    .collect();
+                vec![Action::Finish { content: result_text(&agent.id, &heard, &decision, &who_does_what, &input, &disagreement) }]
             }
         })
     }
@@ -432,5 +510,60 @@ impl<'m> Controller<'m> {
             }
         });
         view.into_inner().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(from: &str, content: &str) -> Message {
+        Message { sender: from.into(), receiver: "riley".into(), content: content.into() }
+    }
+
+    /// The readout from a real bullying run: duplicated and misattributed input, a step about
+    /// the simulation itself, and the literal "empty string" for no disagreement.
+    #[test]
+    fn a_messy_finish_reads_cleanly() {
+        let heard = [
+            msg("sam", "I feel like we need to prioritize things that directly affect the people. What is one small, immediate step we could take?"),
+            msg("chen", "Riley, while maintaining a light tone is important, we cannot ignore this note. My concern remains student safety."),
+            msg("jordan", "I'm just trying to keep up. The edit can wait until after school."),
+            msg("okafor", "I understand. I will continue to focus on maintaining the classroom environment as my primary function."),
+        ];
+        let heard: Vec<&Message> = heard.iter().collect();
+        let step = |who: &str, does: &str| Step { who: who.into(), does: does.into() };
+        let input = |from: &str, said: &str| Input { from: from.into(), said: said.into() };
+        let text = result_text(
+            "riley",
+            &heard,
+            "  Keep the chat light,\n but take the note to Ms. Alvarez today. ",
+            &[step("riley", "Send a message to all connected agents."), step("chen", "Meet Ms. Alvarez about the note before lunch.")],
+            &[
+                input("sam", "We need one small, immediate step that directly affects the people."),
+                input("chen", "I'm just trying to keep up. The edit can wait until after school."), // jordan said that
+                input("jordan", "I'm just trying to keep up. The edit can wait until after school."),
+                input("jordan", "Yeah, stick to the edits."),
+                input("riley", "Forget the note."),
+            ],
+            "empty string",
+        );
+        assert_eq!(
+            text,
+            "Keep the chat light, but take the note to Ms. Alvarez today.\n\n\
+             Next steps:\n- chen: Meet Ms. Alvarez about the note before lunch.\n\n\
+             What shaped it:\n- sam: We need one small, immediate step that directly affects the people.\n\
+             - jordan: I'm just trying to keep up. The edit can wait until after school."
+        );
+    }
+
+    #[test]
+    fn real_dissent_is_kept_and_long_quotes_are_clipped() {
+        assert!(no_dissent("\"\"") && no_dissent("Nobody disagreed.") && no_dissent("None."));
+        assert!(!no_dissent("chen disagreed: the note must go to the principal"));
+        let long = "word ".repeat(60);
+        let c = clip(&long, MAX_SAID_CHARS);
+        assert!(c.ends_with('…') && c.chars().count() <= MAX_SAID_CHARS + 1);
+        assert_eq!(clip("First point. Second point is much longer than the rest", 20), "First point.");
     }
 }

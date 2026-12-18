@@ -59,7 +59,13 @@ pub fn run() -> RunView {
         events,
         summaries,
         thinking: Default::default(),
-        result: Some("Call Jordan's parents, protect Sam's anonymity, suspend the chat on school devices, and hold a restorative meeting Friday.".into()),
+        result: Some(
+            "Call Jordan's parents, protect Sam's anonymity, suspend the chat on school devices, and hold a restorative meeting Friday.\n\n\
+             Next steps:\n- chen: Call Jordan's parents today and suspend the chat on school devices.\n- okafor: Watch the hallway between classes this week.\n\n\
+             What shaped it:\n- sam: Has seen several incidents and fears becoming the next target if named.\n- okafor: Overheard a hallway insult aimed at Jordan last week.\n\n\
+             Dissent: riley thinks it is just jokes and that suspending the chat is an overreaction."
+                .into(),
+        ),
         error: None,
     }
 }
@@ -77,6 +83,12 @@ pub fn load(s: &mut State) {
         crate::graph::step(s, 1.0 / 60.0);
         s.time += 1.0 / 60.0;
     }
+}
+
+/// The demo at its last tick, where the result card shows.
+pub fn result_scene(s: &mut State) {
+    load(s);
+    s.pos = s.ticks() as f32;
 }
 
 pub fn setup_scene(s: &mut State) {
