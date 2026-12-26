@@ -4,12 +4,12 @@ from pathlib import Path
 
 from ..project import AgentSpec, Project
 
-HERE = Path(__file__).parent
+SCENARIOS = Path(__file__).resolve().parents[3] / "scenarios"  # shared, at the repository root
 EDGES = [("alpha", "beta"), ("alpha", "gamma"), ("beta", "alpha"), ("gamma", "alpha")]
 
 
 def load(name):
-    return (HERE / f"{name}.md").read_text()
+    return (SCENARIOS / f"{name}.md").read_text()
 
 
 def coordinated(name, description, roles, prompt):

@@ -10,7 +10,7 @@ superswarm/
   world.py        Message, Action, Agent, World (the engine)
   project.py      Project, AgentSpec: validated, JSON-serializable swarm definitions
   decide.py       model-free scripted policy for tests and the CLI demo
-  scenarios/      scenario documents (bullying.md, nvidia_earnings.md, seal.md) and built-in projects
+  scenarios/      built-in projects (their documents are in the top-level scenarios/ folder)
   api.py          FastAPI app for the frontend (one APIController instance)
   controller.py   APIController: model designs the swarm from files, then one tool call per agent per tick
   tools.py        tool schemas: define_swarm, send_message, wait, finish, summarize
