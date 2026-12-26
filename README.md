@@ -4,6 +4,8 @@ SuperSwarm is a desktop app that turns documents into a simulation of the people
 
 The model runs on your machine. After the one-time model download, your documents and runs stay local.
 
+![A SuperSwarm run: the agent graph, the timeline below it, and the sidebar on the right](docs/screenshots/replay.png)
+
 ## Quick start
 
 You need:
@@ -46,17 +48,35 @@ SUPERSWARM_MODEL=/path/to/gemma-4-E2B-it-Q4_0.gguf cargo run --release -p supers
 
 ## Using the app
 
+The screenshots show the built-in sample run, except for the start screen.
+
+### 1. Start a run
+
+<img src="docs/screenshots/start.png" width="640" alt="The start screen with a goal, one document, the bundled scenarios and the Start simulation button">
+
 1. Write a goal, such as "Decide how the school should respond to the bullying."
 2. Add documents by dropping them on the window or choosing a file, or pick a bundled scenario.
-3. Select **Start simulation**. The model designs the agents first, then the run plays live.
+3. When the model shows as ready, select **Start simulation**. The model designs the agents first, then the run plays live.
+
+### 2. Follow the conversation
+
+The image at the top of this page shows a run paused on tick 2.
 
 | Area | What it shows |
 | --- | --- |
-| Graph | The agents and the messages moving between them. A ring shows the tone of an agent's latest message, and ★ marks the coordinator. |
-| Timeline | What each agent received and did on every tick. Click a tick to jump to it; middle-drag or Shift+scroll to pan. |
-| Sidebar | A running summary of the situation, the selected agent's history, and the result once the run ends. |
+| Graph | The agents and the messages moving between them. A ring shows the tone of an agent's latest message (green positive, grey neutral, red negative), and ★ marks the coordinator. |
+| Timeline | What each agent did on every tick. `←` is a message received, `→` a message sent, `·` a wait, `!` an error or rejected decision, and `done` the final decision. Point at a chip to read it. |
+| Sidebar | A summary of the situation, what happened on this tick, and the selected agent's history. |
 
-Click an agent in the graph to select it. Press Space to play or pause, and the left and right arrow keys to step through ticks.
+- Click an agent in the graph to select it.
+- Click a tick in the timeline to jump to it. Middle-drag or Shift+scroll to pan.
+- Press Space to play or pause, and the left and right arrow keys to step through ticks.
+
+### 3. Read the result
+
+![The end of a run, with the result card at the top of the sidebar](docs/screenshots/result.png)
+
+When the run ends, the sidebar shows the coordinator's decision. It can also list the next steps, the input that shaped the decision, and any dissent.
 
 **Export** saves the run to `transcripts/` as Markdown for reading and JSON for scripts. Runs are not saved automatically.
 
