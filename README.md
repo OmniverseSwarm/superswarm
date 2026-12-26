@@ -109,6 +109,7 @@ Every model reply is constrained by a grammar, so it has to be valid JSON and ca
 | [`crates/superswarm`](crates/superswarm) | The desktop app: start screen, graph, timeline, sidebar and model download |
 | [`crates/swarm-core`](crates/swarm-core) | The simulation: tick loop, rules, prompts, grammars and transcripts. It does not depend on a particular model. |
 | [`crates/swarm-llm`](crates/swarm-llm) | Gemma inference through llama.cpp, with batching |
+| [`scenarios`](scenarios) | The bundled scenario documents shown on the start screen |
 | [`bench`](bench) | Real events with known outcomes, for comparing the swarm with single model calls |
 
 To use another model, implement the `Model` trait in [`controller.rs`](crates/swarm-core/src/controller.rs).
