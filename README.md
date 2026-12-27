@@ -71,6 +71,7 @@ The image at the top of this page shows a run paused on tick 2.
 - Click an agent in the graph to select it.
 - Click a tick in the timeline to jump to it. Middle-drag or Shift+scroll to pan.
 - Press Space to play or pause, and the left and right arrow keys to step through ticks.
+- Select **Stop** to end a run early. The finished ticks stay on screen, and you can still replay or export them.
 
 ### 3. Read the result
 

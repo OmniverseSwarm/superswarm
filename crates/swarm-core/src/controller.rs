@@ -3,14 +3,15 @@
 //! and narrates every tick for the viewer. Narration never reaches the agents.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::grammar;
 use crate::project::{AgentSpec, Project};
-use crate::world::{Action, Event, EventKind, Message, Turn, World, repeats};
+use crate::world::{Action, Event, EventKind, Message, RunError, Turn, World, repeats};
 
 pub const MAX_DOCUMENT_CHARS: usize = 24_000; // the planner's share of a 16k-token context
 /// A safety stop; the goal must finish by the world's deadline (12 ticks) well before this.
@@ -62,6 +63,8 @@ pub enum Status {
     Running,
     Finished,
     Failed,
+    /// Ended by the user; the finished ticks are kept.
+    Stopped,
 }
 
 /// Everything the UI shows about a run, sent whole on every change.
@@ -282,11 +285,19 @@ fn result_text(me: &str, heard: &[&Message], decision: &str, who_does_what: &[St
 pub struct Controller<'m> {
     pub model: &'m dyn Model,
     sentiments: Mutex<HashMap<String, Sentiment>>,
+    stop: Arc<AtomicBool>,
 }
 
 impl<'m> Controller<'m> {
     pub fn new(model: &'m dyn Model) -> Self {
-        Self { model, sentiments: Mutex::new(HashMap::new()) }
+        Self { model, sentiments: Mutex::new(HashMap::new()), stop: Arc::default() }
+    }
+
+    /// End the run early once `stop` is set, from any thread. Give the model the same flag if it
+    /// can abandon a reply, so the run doesn't wait for the ones in progress.
+    pub fn with_stop(mut self, stop: Arc<AtomicBool>) -> Self {
+        self.stop = stop;
+        self
     }
 
     /// Have the model design the swarm; retry once with the validation error.
@@ -427,9 +438,14 @@ impl<'m> Controller<'m> {
         let project = match self.plan(goal, documents) {
             Ok(p) => p,
             Err(e) => {
+                let stopped = self.stop.load(Ordering::Relaxed);
                 update(&|v| {
-                    v.status = Status::Failed;
-                    v.error = Some(e.clone());
+                    if stopped {
+                        v.status = Status::Stopped;
+                    } else {
+                        v.status = Status::Failed;
+                        v.error = Some(e.clone());
+                    }
                 });
                 return view.into_inner().unwrap_or_else(|e| e.into_inner());
             }
@@ -444,6 +460,7 @@ impl<'m> Controller<'m> {
                 return view.into_inner().unwrap_or_else(|e| e.into_inner());
             }
         };
+        world.stop = self.stop.clone();
         update(&|v| {
             v.project = Some(project.clone());
             v.status = Status::Running;
@@ -503,6 +520,7 @@ impl<'m> Controller<'m> {
                     v.status = Status::Finished;
                     v.result = Some(result.clone());
                 }
+                Err(RunError::Stopped) => v.status = Status::Stopped,
                 Err(e) => {
                     v.status = Status::Failed;
                     v.error = Some(e.to_string());

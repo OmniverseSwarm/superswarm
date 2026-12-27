@@ -13,7 +13,7 @@ fn world(s: &State, p: &Palette) -> El {
     let summaries: Vec<_> = run.map_or_else(Vec::new, |r| r.summaries.iter().filter(|x| x.tick <= tick).collect());
     let situation = summaries.last().map(|x| x.situation.clone())
         .or_else(|| run.and_then(|r| r.project.as_ref()).map(|p| p.description.clone()))
-        .unwrap_or_else(|| "Planning the swarm…".into());
+        .unwrap_or_else(|| if s.live() { "Planning the swarm…" } else { "No agents were designed." }.into());
     let now = summaries.iter().find(|x| x.tick == tick).map(|x| x.happened.clone());
 
     let mut c = col().key("world").gap(10.0)
