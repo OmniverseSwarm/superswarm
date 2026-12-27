@@ -11,8 +11,9 @@
 
 use std::num::NonZeroU32;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::{Context as _, anyhow};
@@ -98,6 +99,12 @@ impl Drop for Gemma {
 impl Gemma {
     /// Load the GGUF on a new engine thread; returns once the model is ready (or failed).
     pub fn load(path: &Path) -> anyhow::Result<Self> {
+        Self::load_with_stop(path, Arc::default())
+    }
+
+    /// `load`, with a flag that makes every request fail at once for as long as it is set,
+    /// including the ones being answered.
+    pub fn load_with_stop(path: &Path, stop: Arc<AtomicBool>) -> anyhow::Result<Self> {
         let path = path.to_owned();
         let (requests, inbox) = mpsc::channel::<Request>();
         let (ready, loaded) = mpsc::channel::<Result<(), String>>();
@@ -133,7 +140,7 @@ impl Gemma {
                     }
                 };
                 let _ = ready.send(Ok(()));
-                Engine::new(&model).run(&mut ctx, &inbox);
+                Engine::new(&model, stop).run(&mut ctx, &inbox);
             })?;
         loaded.recv().map_err(|_| anyhow!("engine thread exited"))?.map_err(|e| anyhow!(e))?;
         Ok(Self { requests: Mutex::new(Some(requests)), engine: Some(engine) })
@@ -207,16 +214,27 @@ struct Engine<'m> {
     model: &'m LlamaModel,
     slots: Vec<Option<Slot>>,
     seed: u32,
+    stop: Arc<AtomicBool>,
 }
 
 impl<'m> Engine<'m> {
-    fn new(model: &'m LlamaModel) -> Self {
+    fn new(model: &'m LlamaModel, stop: Arc<AtomicBool>) -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        Self { model, slots: (0..SLOTS).map(|_| None).collect(), seed }
+        Self { model, slots: (0..SLOTS).map(|_| None).collect(), seed, stop }
     }
 
     fn busy(&self) -> bool {
         self.slots.iter().any(Option::is_some)
+    }
+
+    /// Fail every request in flight and free its sequence.
+    fn fail_all(&mut self, ctx: &mut LlamaContext<'_>, why: &str) {
+        for seq in 0..SLOTS {
+            if let Some(slot) = self.slots[seq].take() {
+                slot.job.fail(why.to_owned());
+                let _ = ctx.clear_kv_cache_seq(Some(seq as u32), None, None);
+            }
+        }
     }
 
     fn run(&mut self, ctx: &mut LlamaContext<'_>, inbox: &mpsc::Receiver<Request>) {
@@ -245,15 +263,13 @@ impl<'m> Engine<'m> {
                 }
                 return;
             }
+            if self.stop.load(Ordering::Relaxed) {
+                self.fail_all(ctx, "stopped");
+                continue;
+            }
             if let Err(e) = self.step(ctx, &mut batch) {
                 // A failed forward pass leaves every in-flight sequence unusable.
-                let why = format!("{e:#}");
-                for seq in 0..SLOTS {
-                    if let Some(slot) = self.slots[seq].take() {
-                        slot.job.fail(why.clone());
-                        let _ = ctx.clear_kv_cache_seq(Some(seq as u32), None, None);
-                    }
-                }
+                self.fail_all(ctx, &format!("{e:#}"));
             }
         }
     }

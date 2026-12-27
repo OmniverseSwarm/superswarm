@@ -3,6 +3,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
@@ -115,14 +116,15 @@ fn download(path: &Path, progress: &dyn Fn(u64, u64)) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Start the engine; send it commands to download the model or run a swarm.
-pub fn spawn(shared: Arc<Mutex<Shared>>, wake: rune::Waker) -> mpsc::Sender<Command> {
+/// Start the engine; send it commands to download the model or run a swarm. Setting `stop` ends
+/// the current run; clear it before the next one.
+pub fn spawn(shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>, wake: rune::Waker) -> mpsc::Sender<Command> {
     let (commands, inbox) = mpsc::channel::<Command>();
     std::thread::Builder::new()
         .name("swarm".into())
         .spawn(move || {
             let path = model_path();
-            let load = |path: &Path| match Gemma::load(path) {
+            let load = |path: &Path| match Gemma::load_with_stop(path, stop.clone()) {
                 Ok(g) => {
                     publish(&shared, &wake, |s| s.model = ModelStatus::Ready);
                     Some(g)
@@ -158,7 +160,7 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, wake: rune::Waker) -> mpsc::Sender<Comm
                             s.model = ModelStatus::Busy;
                             s.view = None;
                         });
-                        let controller = Controller::new(model);
+                        let controller = Controller::new(model).with_stop(stop.clone());
                         let observe = |v: &RunView| publish(&shared, &wake, |s| s.view = Some(v.clone()));
                         let last = controller.execute(&goal, &documents, &observe);
                         publish(&shared, &wake, |s| {

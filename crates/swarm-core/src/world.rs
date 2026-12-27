@@ -11,6 +11,8 @@
 //! tick instead of going quiet.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -99,6 +101,8 @@ impl std::fmt::Display for Rejection {
 pub enum RunError {
     Stalled,
     TickLimit,
+    /// Someone set `World::stop`.
+    Stopped,
 }
 
 impl std::fmt::Display for RunError {
@@ -106,6 +110,7 @@ impl std::fmt::Display for RunError {
         f.write_str(match self {
             RunError::Stalled => "stalled without a result",
             RunError::TickLimit => "tick limit reached",
+            RunError::Stopped => "stopped",
         })
     }
 }
@@ -179,6 +184,8 @@ pub struct World {
     /// The tick on which the goal must finish: it may then only finish, heard from everyone
     /// or not.
     pub deadline: u32,
+    /// Set from any thread to end the run. The tick in progress is dropped.
+    pub stop: Arc<AtomicBool>,
 }
 
 impl World {
@@ -197,7 +204,7 @@ impl World {
             }
             peers.get_mut(sender).map(|p| p.insert(receiver.clone()));
         }
-        Ok(Self { agents, index, peers, events: Vec::new(), results: HashMap::new(), steps: 0, goal: None, deadline: DEADLINE })
+        Ok(Self { agents, index, peers, events: Vec::new(), results: HashMap::new(), steps: 0, goal: None, deadline: DEADLINE, stop: Arc::default() })
     }
 
     pub fn agent(&self, id: &str) -> Option<&Agent> {
@@ -344,8 +351,14 @@ impl World {
         }
     }
 
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
     /// One tick: everyone with mail decides in parallel, then decisions commit in agent order.
+    /// If the run is stopped meanwhile, nothing is committed and the tick leaves no trace.
     pub fn tick(&mut self, decide: &dyn Decide) {
+        let events_before = self.events.len();
         self.steps += 1;
         let active: Vec<(usize, Vec<Message>)> = self
             .agents
@@ -390,6 +403,12 @@ impl World {
                 .collect();
             handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("decision panicked".into()))).collect()
         });
+
+        if self.stopped() {
+            self.events.truncate(events_before);
+            self.steps -= 1;
+            return;
+        }
 
         let mut staged = Vec::new();
         for ((i, messages), outcome) in active.into_iter().zip(outcomes) {
@@ -503,6 +522,9 @@ impl World {
             if let Some(result) = self.results.get(goal) {
                 return Ok(result.clone());
             }
+            if self.stopped() {
+                return Err(RunError::Stopped);
+            }
             if self.steps + 1 == self.deadline && self.agent(goal).is_some_and(|a| !a.done) {
                 self.deliver(Message { sender: "system".into(), receiver: goal.into(), content: TIME_UP.into() });
             }
@@ -515,7 +537,11 @@ impl World {
                 nudges += 1;
                 self.deliver(Message { sender: "system".into(), receiver: goal.into(), content: NUDGE.into() });
             }
+            let before = self.steps;
             self.tick(decide);
+            if self.steps == before {
+                return Err(RunError::Stopped);
+            }
             after_tick(self);
             // Once the goal has heard from everyone, give it a short window to wrap up.
             if !ready && self.agent(goal).is_some_and(|a| !a.done && self.silent(a).is_empty()) {

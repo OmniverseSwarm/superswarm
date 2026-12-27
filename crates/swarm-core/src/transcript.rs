@@ -31,6 +31,7 @@ pub fn markdown(view: &RunView, meta: &Meta) -> String {
         Status::Running => "running (exported mid-run)",
         Status::Finished => "finished",
         Status::Failed => "failed",
+        Status::Stopped => "stopped by the user",
     };
     out += &format!("- **Status:** {status} after {} ticks\n", view.ticks);
     for (k, v) in meta {

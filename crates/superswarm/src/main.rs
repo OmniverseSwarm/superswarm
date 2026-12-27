@@ -15,6 +15,7 @@ mod timeline;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use rune::tok::type_;
@@ -50,6 +51,8 @@ pub struct State {
     pub seen: u64,
     pub model: ModelStatus,
     pub requests: Option<mpsc::Sender<engine::Command>>,
+    /// Set to end the current run; the model and the simulation both watch it.
+    pub stop: Arc<AtomicBool>,
     pub run: Option<RunView>,
     pub started: bool,
     // playback, in ticks: tick k plays while `pos` goes from k-1 to k
@@ -82,6 +85,7 @@ impl State {
             seen: 0,
             model: ModelStatus::Loading,
             requests: None,
+            stop: Arc::default(),
             run: None,
             started: false,
             pos: 0.0,
@@ -145,6 +149,7 @@ impl State {
             self.notice = Some("The model isn't running.".into());
             return;
         };
+        self.stop.store(false, Ordering::Relaxed);
         if requests.send(engine::Command::Run { goal, documents }).is_err() {
             self.notice = Some("The model stopped.".into());
             return;
@@ -156,6 +161,16 @@ impl State {
         self.nodes.clear();
         self.selected = None;
         (self.pos, self.playing, self.follow, self.pan) = (0.0, true, true, 0.0);
+    }
+
+    /// Whether a run is being planned or simulated right now.
+    pub fn live(&self) -> bool {
+        self.started && self.run.as_ref().is_none_or(|r| matches!(r.status, Status::Running | Status::Planning))
+    }
+
+    /// End the current run, keeping the ticks it finished.
+    pub fn stop_run(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 
     /// Write the run to `transcripts/<unix time>-<name>.md` and `.json`, to compare runs later.
@@ -227,12 +242,19 @@ pub fn describe(e: &Entry) -> String {
 fn header(s: &State, p: &Palette) -> El {
     let run = s.run.as_ref();
     let name = run.and_then(|r| r.project.as_ref()).map_or("SuperSwarm".to_owned(), |p| p.name.clone());
+    let live = s.live();
+    let stopping = live && s.stop.load(Ordering::Relaxed);
     let status = match run.map(|r| r.status) {
+        _ if stopping => "Stopping…".to_owned(),
         None => "Planning the swarm…".to_owned(),
         Some(Status::Planning) => "Planning the swarm…".into(),
         Some(Status::Running) => format!("Running · tick {}", s.ticks()),
         Some(Status::Finished) => format!("Finished in {} ticks", s.ticks()),
         Some(Status::Failed) => "Failed".into(),
+        Some(Status::Stopped) => match s.ticks() {
+            1 => "Stopped after 1 tick".into(),
+            n => format!("Stopped after {n} ticks"),
+        },
     };
     let thinking = run.map_or_else(String::new, |r| {
         if r.thinking.is_empty() {
@@ -244,7 +266,6 @@ fn header(s: &State, p: &Palette) -> El {
     });
     let ticks = s.ticks();
     let tick = s.tick();
-    let live = run.is_some_and(|r| matches!(r.status, Status::Running | Status::Planning));
     row()
         .key("header")
         .w_full()
@@ -258,6 +279,8 @@ fn header(s: &State, p: &Palette) -> El {
             el().key("status").px(8.0).py(3.0).radius(10.0).fill(if live { p.accent.alpha(0.16) } else { p.chip })
                 .child(text(status).font(type_::LABEL).color(if live { p.accent } else { p.text_secondary })),
         )
+        // beside the status, not with the playback buttons: a narrow window cuts those off
+        .children(live.then(|| button(p, "stop", "Stop", !stopping, |s: &mut State| s.stop_run())))
         .child(text(thinking).key("thinking").font(type_::LABEL).color(p.text_secondary).truncate().grow(1.0))
         .child(text(if ticks == 0 { String::new() } else { format!("Tick {tick} / {ticks}") }).key("pos").font(type_::LABEL).color(p.text_secondary))
         .child(button(p, "back", "‹ Back", tick > 1, |s: &mut State| s.seek(s.tick().saturating_sub(1).max(1))))
@@ -278,10 +301,10 @@ fn header(s: &State, p: &Palette) -> El {
             s.playing = true;
         }))
         .child(button(p, "export", "Export", run.is_some_and(|r| r.ticks > 0), |s: &mut State| s.export()))
-        .child(button(p, "new", "New run", !live, |s: &mut State| {
+        .children((!live).then(|| button(p, "new", "New run", true, |s: &mut State| {
             s.started = false;
             s.run = None;
-        }))
+        })))
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -328,8 +351,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let ticks = s.ticks() as f32;
     if s.playing {
         s.pos = (s.pos + dt / SECONDS_PER_TICK).min(ticks);
-        let running = s.run.as_ref().is_some_and(|r| matches!(r.status, Status::Running | Status::Planning));
-        if s.pos >= ticks && !running {
+        if s.pos >= ticks && !s.live() {
             s.playing = false;
         }
     }
@@ -373,13 +395,13 @@ fn setup_engine(s: &mut State, wake: rune::Waker) {
     if headless() || std::env::args().any(|a| a == "--demo") {
         return;
     }
-    s.requests = Some(engine::spawn(s.shared.clone(), wake));
+    s.requests = Some(engine::spawn(s.shared.clone(), s.stop.clone(), wake));
 }
 
 fn main() {
     rune::run(AppSpec::<State> {
         min_size: Some((960.0, 640.0)),
-        scenes: &[("demo", demo::load), ("result", demo::result_scene), ("setup", demo::setup_scene), ("missing", demo::missing_scene), ("download", demo::download_scene)],
+        scenes: &[("demo", demo::load), ("result", demo::result_scene), ("running", demo::running_scene), ("planning", demo::planning_scene), ("setup", demo::setup_scene), ("missing", demo::missing_scene), ("download", demo::download_scene)],
         setup: Some(setup_engine),
         poll: Some(poll),
         on_key: Some(on_key),

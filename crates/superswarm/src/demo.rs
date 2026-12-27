@@ -91,6 +91,20 @@ pub fn result_scene(s: &mut State) {
     s.pos = s.ticks() as f32;
 }
 
+/// The demo as if it were still going, where the Stop button shows.
+pub fn running_scene(s: &mut State) {
+    load(s);
+    if let Some(run) = &mut s.run {
+        run.status = Status::Running;
+        run.result = None;
+    }
+}
+
+/// A run whose agents are still being designed.
+pub fn planning_scene(s: &mut State) {
+    s.started = true;
+}
+
 pub fn setup_scene(s: &mut State) {
     s.goal = rune::TextEdit::new("Decide how the school should respond to the bullying.");
     s.docs.push(crate::Doc { name: "bullying.md".into(), text: "x".repeat(4200) });

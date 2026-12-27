@@ -1,4 +1,5 @@
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use swarm_core::{Controller, EventKind, Model, Mood, Status};
@@ -114,4 +115,48 @@ fn an_invalid_design_is_retried_with_the_error_then_fails_clearly() {
     let view = Controller::new(&model).execute("Decide", "notes", &|_| {});
     assert_eq!(view.status, Status::Failed);
     assert!(view.error.unwrap().contains("duplicate agent id"));
+}
+
+/// Sets `stop` during the model call whose system prompt starts with `at`, then fails that call,
+/// as swarm-llm does when its flag is set.
+struct StopsAt {
+    inner: Fake,
+    at: &'static str,
+    stop: Arc<AtomicBool>,
+}
+
+impl Model for StopsAt {
+    fn complete(&self, system: &str, user: &str, grammar: &str, max_tokens: u32) -> Result<String, String> {
+        if system.starts_with(self.at) {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        if self.stop.load(Ordering::Relaxed) { Err("stopped".into()) } else { self.inner.complete(system, user, grammar, max_tokens) }
+    }
+
+    fn choose(&self, system: &str, user: &str, labels: &[&str]) -> Result<Vec<f32>, String> {
+        self.inner.choose(system, user, labels)
+    }
+}
+
+#[test]
+fn stopping_mid_tick_keeps_the_finished_ticks_only() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let model = StopsAt { inner: fake(), at: "You are surveyor", stop: stop.clone() }; // tick 2
+    let view = Controller::new(&model).with_stop(stop).execute("Decide", "notes", &|_| {});
+    assert_eq!(view.status, Status::Stopped);
+    assert_eq!((view.error, view.result), (None, None));
+    assert_eq!(view.ticks, 1);
+    assert!(view.thinking.is_empty());
+    assert!(view.events.iter().any(|e| e.event.kind == EventKind::Send));
+    assert!(view.events.iter().all(|e| e.event.tick == 1 && e.event.kind != EventKind::Error), "the dropped tick leaves no trace");
+}
+
+#[test]
+fn stopping_while_planning_is_not_a_failure() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let model = StopsAt { inner: fake(), at: "You design", stop: stop.clone() };
+    let view = Controller::new(&model).with_stop(stop).execute("Decide", "notes", &|_| {});
+    assert_eq!(view.status, Status::Stopped);
+    assert_eq!(view.error, None);
+    assert!(view.project.is_none() && model.inner.calls.lock().unwrap().is_empty());
 }

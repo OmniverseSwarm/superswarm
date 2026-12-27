@@ -236,6 +236,7 @@ pub fn view(s: &State, p: &Palette) -> El {
     } else {
         let msg = match s.run.as_ref().map(|r| r.status) {
             Some(Status::Failed) => "The swarm couldn't be planned.",
+            Some(Status::Stopped) => "Stopped before the agents were ready.",
             _ => "Gemma is reading the documents and casting the agents…",
         };
         g = g.child(col().key("planning").w_full().h_full().center().child(text(msg).font(type_::BODY).color(p.text_secondary)));
