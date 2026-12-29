@@ -160,3 +160,51 @@ fn stopping_while_planning_is_not_a_failure() {
     assert_eq!(view.error, None);
     assert!(view.project.is_none() && model.inner.calls.lock().unwrap().is_empty());
 }
+
+#[test]
+fn ids_the_engine_uses_itself_are_sent_back_to_the_planner() {
+    for id in ["system", "user"] {
+        let mut bad = plan();
+        bad["agents"][1]["id"] = json!(id);
+        let model = Fake { plans: Mutex::new(vec![bad, plan()]), ..Default::default() };
+        assert_eq!(Controller::new(&model).execute("Decide", "notes", &|_| {}).status, Status::Finished);
+        let retry = &model.calls.lock().unwrap()[1].1;
+        assert!(retry.contains(&format!("agent id \"{id}\" is reserved")), "{retry}");
+    }
+}
+
+/// Fails every decision, recording the token limit each agent was given.
+struct Limits {
+    plan: Value,
+    seen: Mutex<Vec<(String, u32)>>,
+}
+
+impl Model for Limits {
+    fn complete(&self, system: &str, _: &str, _: &str, max_tokens: u32) -> Result<String, String> {
+        if system.starts_with("You design") {
+            return Ok(self.plan.to_string());
+        }
+        self.seen.lock().unwrap().push((system.into(), max_tokens));
+        Err("no reply".into())
+    }
+
+    fn choose(&self, _: &str, _: &str, _: &[&str]) -> Result<Vec<f32>, String> {
+        Err("no reply".into())
+    }
+}
+
+#[test]
+fn the_reply_limit_fits_a_message_to_every_neighbor() {
+    let limit = |others: usize| {
+        let mut plan = plan();
+        let agents = plan["agents"].as_array_mut().unwrap();
+        agents.truncate(1);
+        agents.extend((0..others).map(|i| json!({"id": format!("surveyor{i}"), "title": "surveyor", "role": "Inspect.", "context": "Saw cracks."})));
+        let model = Limits { plan, seen: Mutex::default() };
+        Controller::new(&model).execute("Decide", "notes", &|_| {});
+        let seen = model.seen.into_inner().unwrap();
+        seen.iter().find(|(system, _)| system.starts_with("You are warden")).unwrap().1
+    };
+    assert_eq!(limit(1), 700);
+    assert_eq!(limit(7), 1050);
+}

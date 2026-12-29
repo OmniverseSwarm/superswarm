@@ -14,7 +14,7 @@ mod timeline;
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -138,10 +138,32 @@ impl State {
         self.follow = false;
     }
 
+    /// Play or pause; playing from the end starts over.
+    pub fn toggle_play(&mut self) {
+        if self.ticks() == 0 {
+            return;
+        }
+        if self.playing {
+            self.playing = false;
+            self.follow = false;
+        } else {
+            if self.pos >= self.ticks() as f32 {
+                self.pos = 0.0;
+            }
+            self.playing = true;
+        }
+    }
+
     pub fn start_run(&mut self) {
         let goal = self.goal.text.trim().to_owned();
         if goal.is_empty() || self.docs.is_empty() {
             self.notice = Some("Add a goal and at least one document.".into());
+            return;
+        }
+        // Return in the goal box gets here without the Start button's check, and the engine
+        // drops a run it has no model for.
+        if self.model != ModelStatus::Ready {
+            self.notice = Some("The model isn't ready yet.".into());
             return;
         }
         let documents = self.docs.iter().map(|d| format!("# {}\n\n{}", d.name, d.text)).collect::<Vec<_>>().join("\n\n---\n\n");
@@ -175,16 +197,16 @@ impl State {
 
     /// Write the run to `transcripts/<unix time>-<name>.md` and `.json`, to compare runs later.
     pub fn export(&mut self) {
-        self.export_to(&PathBuf::from("transcripts"));
+        self.export_to(&PathBuf::from("transcripts"), &engine::model_path());
     }
 
-    fn export_to(&mut self, dir: &std::path::Path) {
+    fn export_to(&mut self, dir: &Path, model: &Path) {
         let Some(run) = &self.run else { return };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let name = run.project.as_ref().map_or(run.goal.as_str(), |p| p.name.as_str());
         let slug: String = name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(6).collect::<Vec<_>>().join("-");
         let meta = [
-            ("Model", engine::MODEL_FILE.to_owned()),
+            ("Model", model.file_name().unwrap_or(model.as_os_str()).to_string_lossy().into_owned()),
             ("Sampling", format!("temperature {}, top_k {}, top_p {}, unseeded", swarm_llm::TEMPERATURE, swarm_llm::TOP_K, swarm_llm::TOP_P)),
             ("Exported", format!("unix {now}")),
         ];
@@ -208,17 +230,18 @@ impl State {
     }
 
     pub fn add_files(&mut self, files: &[PathBuf]) {
+        let mut errors = Vec::new();
         for path in files {
             match std::fs::read_to_string(path) {
                 Ok(text) => {
                     let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
                     self.docs.retain(|d| d.name != name);
                     self.docs.push(Doc { name, text });
-                    self.notice = None;
                 }
-                Err(e) => self.notice = Some(format!("Couldn't read {}: {e}", path.display())),
+                Err(e) => errors.push(format!("Couldn't read {}: {e}", path.display())),
             }
         }
+        self.notice = (!errors.is_empty()).then(|| errors.join("\n"));
     }
 }
 
@@ -284,17 +307,7 @@ fn header(s: &State, p: &Palette) -> El {
         .child(text(thinking).key("thinking").font(type_::LABEL).color(p.text_secondary).truncate().grow(1.0))
         .child(text(if ticks == 0 { String::new() } else { format!("Tick {tick} / {ticks}") }).key("pos").font(type_::LABEL).color(p.text_secondary))
         .child(button(p, "back", "‹ Back", tick > 1, |s: &mut State| s.seek(s.tick().saturating_sub(1).max(1))))
-        .child(button(p, "play", if s.playing { "Pause" } else { "Play" }, ticks > 0, |s: &mut State| {
-            if s.playing {
-                s.playing = false;
-                s.follow = false;
-            } else {
-                if s.pos >= s.ticks() as f32 {
-                    s.pos = 0.0;
-                }
-                s.playing = true;
-            }
-        }))
+        .child(button(p, "play", if s.playing { "Pause" } else { "Play" }, ticks > 0, |s: &mut State| s.toggle_play()))
         .child(button(p, "forward", "Forward ›", tick < ticks, |s: &mut State| s.seek(s.tick() + 1)))
         .child(button(p, "live", "Live", ticks > 0 && !s.follow, |s: &mut State| {
             s.follow = true;
@@ -373,7 +386,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     match &e.key {
         Key::Left => s.seek(s.tick().saturating_sub(1).max(1)),
         Key::Right => s.seek(s.tick() + 1),
-        Key::Text(t) if t == " " => s.playing = !s.playing,
+        Key::Text(t) if t == " " => s.toggle_play(),
         _ => return false,
     }
     true
@@ -411,18 +424,67 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use super::engine::{Command, ModelStatus};
+
+    #[test]
+    fn a_run_starts_only_once_the_model_is_ready() {
+        let (requests, inbox) = std::sync::mpsc::channel();
+        let mut s = super::State::new();
+        s.requests = Some(requests);
+        s.goal = rune::TextEdit::new("Decide");
+        s.docs.push(super::Doc { name: "a.md".into(), text: "notes".into() });
+        for model in [ModelStatus::Missing, ModelStatus::Loading, ModelStatus::Busy, ModelStatus::Failed("no GPU".into())] {
+            s.model = model;
+            s.start_run();
+            assert!(!s.started && s.notice.is_some(), "{:?}", s.model);
+            assert!(inbox.try_recv().is_err());
+        }
+        s.model = ModelStatus::Ready;
+        s.start_run();
+        assert!(s.started && s.notice.is_none());
+        assert!(matches!(inbox.try_recv(), Ok(Command::Run { .. })));
+    }
+
+    #[test]
+    fn an_unreadable_file_is_reported_even_if_a_later_one_loads() {
+        let dir = std::env::temp_dir().join(format!("superswarm-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (bad, good) = (dir.join("scan.pdf"), dir.join("notes.md"));
+        std::fs::write(&bad, [0xff, 0xfe]).unwrap(); // not UTF-8
+        std::fs::write(&good, "notes").unwrap();
+        let mut s = super::State::new();
+        s.add_files(&[bad, good.clone()]);
+        assert_eq!(s.docs.len(), 1);
+        assert!(s.notice.as_deref().is_some_and(|n| n.contains("scan.pdf")), "{:?}", s.notice);
+        s.add_files(&[good]);
+        assert_eq!(s.notice, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn playing_from_the_end_starts_over() {
+        let mut s = super::State::new();
+        super::demo::result_scene(&mut s);
+        s.toggle_play();
+        assert_eq!((s.pos, s.playing), (0.0, true));
+        s.pos = 1.5;
+        s.toggle_play();
+        assert_eq!((s.pos, s.playing, s.follow), (1.5, false, false));
+    }
+
     #[test]
     fn export_writes_a_readable_and_a_machine_transcript() {
         let dir = std::env::temp_dir().join(format!("superswarm-export-{}", std::process::id()));
         let mut s = super::State::new();
         super::demo::load(&mut s);
-        s.export_to(&dir);
+        s.export_to(&dir, "elsewhere/other-model.gguf".as_ref());
         assert!(s.exported.as_deref().unwrap().starts_with("Saved"), "{:?}", s.exported);
         let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
         let md = std::fs::read_to_string(files.iter().find(|p| p.extension().unwrap() == "md").unwrap()).unwrap();
         let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(files.iter().find(|p| p.extension().unwrap() == "json").unwrap()).unwrap()).unwrap();
         assert!(md.starts_with("# Bullying response at Westfield"));
         assert!(md.contains("### Tick 4"));
+        assert!(md.contains("- **Model:** other-model.gguf"), "names the model in use, not the default");
         assert_eq!(json["run"]["ticks"], 4);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -49,6 +49,9 @@ impl Project {
             if !valid_id(&a.id) {
                 return Err(format!("agent id {:?} must be lowercase letters, digits, _ or -, at most 24", a.id));
             }
+            if ["user", "system"].contains(&a.id.as_str()) {
+                return Err(format!("agent id {:?} is reserved; use another name", a.id));
+            }
             if a.role.trim().is_empty() || a.context.trim().is_empty() {
                 return Err(format!("agent {:?} needs a role and a context", a.id));
             }

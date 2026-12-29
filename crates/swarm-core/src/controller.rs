@@ -18,6 +18,10 @@ pub const MAX_DOCUMENT_CHARS: usize = 24_000; // the planner's share of a 16k-to
 pub const MAX_TICKS: u32 = 20;
 const HISTORY: usize = 20;
 const MAX_NARRATED_CHARS: usize = 600;
+/// Longest decision, in tokens: at least the first, and enough for a full message (80 words plus
+/// its JSON) to every neighbor, since the goal has to write to all of them at once.
+const MIN_DECISION_TOKENS: u32 = 700;
+const TOKENS_PER_MESSAGE: u32 = 150;
 
 /// A language model that answers within a grammar. Implemented by swarm-llm's Gemma engine,
 /// and by fakes in tests.
@@ -348,7 +352,8 @@ impl<'m> Controller<'m> {
         if turn.can_finish {
             state["not_heard_from_yet"] = json!(turn.waiting_on);
         }
-        let reply = self.model.complete(&system, &state.to_string(), &grammar::decision_with(turn.peers, turn.can_send, turn.can_finish, turn.can_wait), 700)?;
+        let max_tokens = MIN_DECISION_TOKENS.max(turn.peers.len() as u32 * TOKENS_PER_MESSAGE);
+        let reply = self.model.complete(&system, &state.to_string(), &grammar::decision_with(turn.peers, turn.can_send, turn.can_finish, turn.can_wait), max_tokens)?;
         let decision: DecisionJson = serde_json::from_str(&reply).map_err(|e| format!("bad decision JSON: {e}"))?;
         Ok(match decision {
             DecisionJson::Send { messages } => {
