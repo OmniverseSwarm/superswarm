@@ -110,6 +110,12 @@ pub fn setup_scene(s: &mut State) {
     s.docs.push(crate::Doc { name: "bullying.md".into(), text: "x".repeat(4200) });
 }
 
+/// More text than the planner reads, where the warning shows.
+pub fn long_scene(s: &mut State) {
+    setup_scene(s);
+    s.docs.push(crate::Doc { name: "district_report.md".into(), text: "x".repeat(27_000) });
+}
+
 pub fn download_scene(s: &mut State) {
     setup_scene(s);
     s.requests = Some(std::sync::mpsc::channel().0);

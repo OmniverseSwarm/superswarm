@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use rune::tok::type_;
 use rune::{El, FileDialogOptions, ScrollSpec, col, el, row, text, text_input};
 
+use swarm_core::controller::MAX_DOCUMENT_CHARS;
+
 use crate::engine::{self, ModelStatus};
 use crate::style::{Palette, button, primary_button, section};
 use crate::State;
@@ -27,6 +29,25 @@ pub fn scenarios() -> Vec<PathBuf> {
 
 fn gb(bytes: u64) -> String {
     format!("{:.2} GB", bytes as f64 / 1e9)
+}
+
+/// 24000 → "24,000".
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A warning when the planner won't see all of `documents`.
+fn limit_warning(documents: &str) -> Option<String> {
+    let chars = documents.chars().count();
+    (chars > MAX_DOCUMENT_CHARS).then(|| format!("Only the first {} of {} characters will be read.", thousands(MAX_DOCUMENT_CHARS), thousands(chars)))
 }
 
 fn model_line(s: &State, p: &Palette) -> El {
@@ -83,6 +104,10 @@ pub fn view(s: &State, p: &Palette) -> El {
                 .child(text("Remove").key("remove").font(type_::LABEL).color(p.text_secondary).cursor(rune::Cursor::Pointer)
                     .on_press(move |s: &mut State| s.docs.retain(|d| d.name != name))),
         );
+    }
+
+    if let Some(warning) = limit_warning(&s.documents()) {
+        docs = docs.child(text(warning).key("limit").font(type_::LABEL).color(p.error).wrap());
     }
 
     let drop = col()
@@ -151,4 +176,16 @@ pub fn view(s: &State, p: &Palette) -> El {
     );
     col().key("setup").w_full().h_full().fill(p.bg).scroll(ScrollSpec { stick_bottom: false })
         .child(col().w_full().padding(40.0).center().child(card))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warns_only_when_the_documents_pass_the_limit() {
+        // two bytes each: the limit counts characters
+        assert_eq!(limit_warning(&"é".repeat(MAX_DOCUMENT_CHARS)), None);
+        assert_eq!(limit_warning(&"é".repeat(31_250)).as_deref(), Some("Only the first 24,000 of 31,250 characters will be read."));
+    }
 }

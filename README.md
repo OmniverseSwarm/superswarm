@@ -98,7 +98,7 @@ Every model reply is constrained by a grammar, so it has to be valid JSON and ca
 ## Limits
 
 - Documents must be plain text, such as Markdown or `.txt`. PDFs are not supported.
-- The model sees only the first 24,000 characters of all documents combined. The rest is ignored without a warning.
+- The model sees only the first 24,000 characters of all documents combined. The rest is ignored, and the start screen warns you when that will happen.
 - A swarm has 2 to 8 agents. The coordinator must finish by tick 12, and a run stops after 20 ticks at most.
 - Results vary between runs, even with the same input.
 - Gemma 4 E2B is a small model. It can misread documents or reach weak conclusions, so don't treat a result as advice or a prediction.
