@@ -154,6 +154,11 @@ impl State {
         }
     }
 
+    /// All documents joined into the one text the planner reads.
+    pub fn documents(&self) -> String {
+        self.docs.iter().map(|d| format!("# {}\n\n{}", d.name, d.text)).collect::<Vec<_>>().join("\n\n---\n\n")
+    }
+
     pub fn start_run(&mut self) {
         let goal = self.goal.text.trim().to_owned();
         if goal.is_empty() || self.docs.is_empty() {
@@ -166,7 +171,7 @@ impl State {
             self.notice = Some("The model isn't ready yet.".into());
             return;
         }
-        let documents = self.docs.iter().map(|d| format!("# {}\n\n{}", d.name, d.text)).collect::<Vec<_>>().join("\n\n---\n\n");
+        let documents = self.documents();
         let Some(requests) = &self.requests else {
             self.notice = Some("The model isn't running.".into());
             return;
@@ -414,7 +419,7 @@ fn setup_engine(s: &mut State, wake: rune::Waker) {
 fn main() {
     rune::run(AppSpec::<State> {
         min_size: Some((960.0, 640.0)),
-        scenes: &[("demo", demo::load), ("result", demo::result_scene), ("running", demo::running_scene), ("planning", demo::planning_scene), ("setup", demo::setup_scene), ("missing", demo::missing_scene), ("download", demo::download_scene)],
+        scenes: &[("demo", demo::load), ("result", demo::result_scene), ("running", demo::running_scene), ("planning", demo::planning_scene), ("setup", demo::setup_scene), ("long", demo::long_scene), ("missing", demo::missing_scene), ("download", demo::download_scene)],
         setup: Some(setup_engine),
         poll: Some(poll),
         on_key: Some(on_key),
