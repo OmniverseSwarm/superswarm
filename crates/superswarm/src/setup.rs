@@ -100,7 +100,7 @@ pub fn view(s: &State, p: &Palette) -> El {
         docs = docs.child(
             row().key(format!("doc-{i}")).h(32.0).px(10.0).gap(8.0).center_y().radius(6.0).fill(p.chip)
                 .child(text(d.name.clone()).font(type_::LABEL).color(p.text).grow(1.0).truncate())
-                .child(text(format!("{} chars", d.text.chars().count())).font(type_::LABEL).color(p.text_secondary))
+                .child(text(format!("{} chars", thousands(d.text.chars().count()))).font(type_::LABEL).color(p.text_secondary))
                 .child(text("Remove").key("remove").font(type_::LABEL).color(p.text_secondary).cursor(rune::Cursor::Pointer)
                     .on_press(move |s: &mut State| s.docs.retain(|d| d.name != name))),
         );
@@ -181,6 +181,13 @@ pub fn view(s: &State, p: &Palette) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thousands_are_separated_by_commas() {
+        for (n, shown) in [(0, "0"), (999, "999"), (4_200, "4,200"), (27_000, "27,000"), (1_234_567, "1,234,567")] {
+            assert_eq!(thousands(n), shown);
+        }
+    }
 
     #[test]
     fn warns_only_when_the_documents_pass_the_limit() {
