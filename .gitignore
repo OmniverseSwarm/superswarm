@@ -13,3 +13,5 @@ wheels/
 target/
 # local GGUF models (downloaded, multi-GB)
 models/
+# macOS Finder metadata
+.DS_Store
